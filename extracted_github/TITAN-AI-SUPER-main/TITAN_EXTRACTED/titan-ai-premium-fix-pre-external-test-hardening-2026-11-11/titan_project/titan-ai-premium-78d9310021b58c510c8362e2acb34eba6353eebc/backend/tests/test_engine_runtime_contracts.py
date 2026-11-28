@@ -32,8 +32,8 @@ def test_unknown_engine_is_reported_as_unmapped():
     assert result["status"] == "unmapped"
 
 
-def test_execution_engine_contract_explicitly_states_testnet_only_live_hard_lock():
+def test_execution_engine_contract_requires_supervised_worker_and_explicit_live_approval():
     contract = ENGINE_INTEGRATION_MAP["trade_execution"]
-    assert contract["authority"] == "testnet_worker_only_live_hard_disabled"
+    assert contract["authority"] == "supervised_worker_with_explicit_live_approval"
     assert "Spot/Futures Testnet" in contract["integration"]
-    assert "Live execution is hard-disabled" in contract["integration"]
+    assert "explicitly user-approved Live execution" in contract["integration"]
