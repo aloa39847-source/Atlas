@@ -38,6 +38,8 @@ jobs:
     env:
       BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
       BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
+      BINANCE_TESTNET_FUTURES_API_KEY: ${{ secrets.BINANCE_TESTNET_FUTURES_API_KEY || secrets.BINANCE_FUTURES_TESTNET_API_KEY }}
+      BINANCE_TESTNET_FUTURES_API_SECRET: ${{ secrets.BINANCE_TESTNET_FUTURES_API_SECRET || secrets.BINANCE_FUTURES_TESTNET_API_SECRET }}
       TITAN_TESTNET_SYMBOL: ${{ github.event.inputs.symbol || 'BTCUSDT' }}
       BINANCE_TESTNET_MARKET: "spot"
     steps:
@@ -93,15 +95,21 @@ jobs:
           printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
           chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
 
-      - name: Verify read-only Spot Testnet connectivity from the VPS
+      - name: Verify read-only Spot and optional Futures Testnet connectivity from the VPS
         shell: bash
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
           BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
+          BINANCE_TESTNET_FUTURES_API_KEY: ${{ secrets.BINANCE_TESTNET_FUTURES_API_KEY || secrets.BINANCE_FUTURES_TESTNET_API_KEY }}
+          BINANCE_TESTNET_FUTURES_API_SECRET: ${{ secrets.BINANCE_TESTNET_FUTURES_API_SECRET || secrets.BINANCE_FUTURES_TESTNET_API_SECRET }}
         run: |
           set -euo pipefail
+          if { [ -n "${BINANCE_TESTNET_FUTURES_API_KEY:-}" ] && [ -z "${BINANCE_TESTNET_FUTURES_API_SECRET:-}" ]; } || { [ -z "${BINANCE_TESTNET_FUTURES_API_KEY:-}" ] && [ -n "${BINANCE_TESTNET_FUTURES_API_SECRET:-}" ]; }; then
+            echo "::error::Both Futures Testnet key and secret must be set together."
+            exit 1
+          fi
           test -n "${VPS_HOST}"
           test -n "${VPS_USER}"
           test -n "${BINANCE_TESTNET_API_KEY}"
