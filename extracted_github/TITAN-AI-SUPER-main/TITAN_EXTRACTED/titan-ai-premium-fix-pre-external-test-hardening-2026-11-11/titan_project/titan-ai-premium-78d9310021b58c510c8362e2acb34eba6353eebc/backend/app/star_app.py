@@ -3010,7 +3010,11 @@ async def portfolio(request):
                         matched_local_ids.add(local.id)
                     quantity = abs(amount)
                     local_quantity = number(local.quantity) if local is not None else 0.0
-                    can_close = bool(local is not None and local_quantity > 0 and local_quantity <= quantity + 1e-8)
+                    can_close = bool(
+                        account_sync.get("account_can_trade") is not False
+                        and local is not None and local_quantity > 0
+                        and local_quantity <= quantity + 1e-8
+                    )
                     metadata = local.metadata_json if local is not None and isinstance(local.metadata_json, dict) else {}
                     positions.append({
                         "id": local.id if local is not None else f"exchange:{symbol}:{key_side}",
@@ -3063,7 +3067,10 @@ async def portfolio(request):
                 symbol = str(local.symbol).upper()
                 base_asset = symbol[:-4] if symbol.endswith("USDT") else ""
                 available_base = number(balance_map.get(base_asset, {}).get("free")) if base_asset else 0.0
-                can_close = bool(account_sync["ok"] and base_asset and available_base + 1e-8 >= number(local.quantity))
+                can_close = bool(
+                    account_sync["ok"] and account_sync.get("account_can_trade") is not False
+                    and base_asset and available_base + 1e-8 >= number(local.quantity)
+                )
                 positions.append(local_position_payload(local, exchange_verified=can_close, can_request_close=can_close))
 
         realized_pnl = sum(number(p.realized_pnl) for p in local_positions)
