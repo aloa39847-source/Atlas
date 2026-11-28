@@ -64,7 +64,10 @@ class TradingWorkerSupervisor:
                         session = dbmod.SessionLocal()
                         try:
                             selected = session.get(SystemState, 1)
-                            live_confirmed = bool(selected and selected.live_confirmed_by_user)
+                            live_confirmed = bool(
+                                selected and selected.live_trading_enabled
+                                and selected.live_confirmed_by_user
+                            )
                         finally:
                             session.close()
                         if live_confirmed:
@@ -103,14 +106,23 @@ class TradingWorkerSupervisor:
                         try:
                             state = db.get(SystemState, 1)
                             if state is not None:
+                                target_is_live = str(
+                                    getattr(state, "account_target", "demo") or "demo"
+                                ).lower() == "live"
+                                live_execution_was_approved = bool(
+                                    getattr(state, "live_trading_enabled", False)
+                                    and getattr(state, "live_confirmed_by_user", False)
+                                )
                                 state.bot_run_state = "stopped"
                                 state.autonomous_enabled = False
                                 # A failed Live worker must never retain a reusable
                                 # approval after its execution loop has exited.
                                 state.live_confirmed_by_user = False
-                                if str(getattr(state, "account_target", "demo") or "demo").lower() == "live":
+                                if target_is_live:
                                     state.live_trading_enabled = False
-                                if not startup_configuration_failure:
+                                if not startup_configuration_failure and (
+                                    not target_is_live or live_execution_was_approved
+                                ):
                                     state.emergency_stop = True
                                 state.bot_stop_reason = (
                                     "worker_startup_configuration_failed" if startup_configuration_failure
