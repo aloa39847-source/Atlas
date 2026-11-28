@@ -205,6 +205,7 @@ def test_unexpected_live_worker_exit_revokes_confirmation_and_latches_emergency(
     state.market_type = "spot"
     state.bot_run_state = "starting"
     state.autonomous_enabled = True
+    state.live_trading_enabled = True
     state.live_confirmed_by_user = True
     state.emergency_stop = False
     db.add(state)
