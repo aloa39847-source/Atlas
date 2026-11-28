@@ -52,3 +52,4 @@
   .tt-nav button{font-size:10px}
   .tt-market-meta{font-size:9px}
 }
+.tt-position-close{width:auto;min-width:76px;flex:0 0 auto;margin:0;padding:6px 9px;font-size:11px;white-space:nowrap}
