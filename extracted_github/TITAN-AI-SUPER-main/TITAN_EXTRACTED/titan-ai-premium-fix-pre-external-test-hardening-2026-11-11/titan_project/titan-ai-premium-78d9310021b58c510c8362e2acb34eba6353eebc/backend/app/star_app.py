@@ -3140,16 +3140,26 @@ async def binance_live_status(request):
         adapter = _get_binance_live_adapter(market, db)
         status = adapter.status()
         state = core_service.get_state(db)
+        worker = __import__(
+            "app.services.demo_worker_supervisor", fromlist=["demo_worker_supervisor"]
+        ).demo_worker_supervisor.status()
+        live_enabled = bool(state.get("live_trading_enabled"))
+        live_confirmed = bool(state.get("live_confirmed_by_user"))
+        worker_running = bool(
+            worker.get("running") is True and worker.get("account_target") == "live"
+        )
         return J({
             **status,
-            "live_blocked": True,
-            "server_live_enabled": False,
-            "user_live_confirmed": bool(state.get("live_confirmed_by_user")),
-            "live_start_required": False,
-            "live_execution_hard_disabled": True,
+            "live_blocked": not (live_enabled and live_confirmed and worker_running and status.get("execution_ready")),
+            "server_live_enabled": True,
+            "user_live_enabled": live_enabled,
+            "user_live_confirmed": live_confirmed,
+            "live_start_required": not worker_running,
+            "live_execution_hard_disabled": False,
             "selected_account": state.get("account_target"),
+            "worker_running": worker_running,
             "orders_submitted": False,
-            "note": ("Live account is connected for read-only monitoring only. Live order execution is hard-disabled in this release."),
+            "note": ("Live is available but stopped. Explicitly enable and confirm Live, then start the supervised worker; credentials alone never submit orders."),
         })
     except Exception as exc:
         return J({"ok": False, "error": str(exc)}, 400)
@@ -3571,7 +3581,7 @@ async def binance_live_save(request):
                       "worker": observer, "live_status": status,
                       "state": core_service.get_state(db),
                       "live_trading_started": False,
-                      "note": ("Live account connected. TITAN is reading the account and analyzing the market in read-only mode. Live order execution is hard-disabled in this release."
+                      "note": ("Live credentials are saved. TITAN may monitor and analyze the account, but trading remains stopped until you explicitly enable and start Live."
                                if observer.get("ok") else
                                "Live credentials are saved, but the read-only analysis worker did not start. The bot remains stopped; inspect the worker error before retrying.")})
         finally:
@@ -3591,16 +3601,18 @@ async def binance_live_creds_status(request):
     try:
         state = core_service.get_state(db)
         configured = bool(creds.get("configured"))
-        server_live_enabled = False
+        server_live_enabled = True
+        user_live_enabled = bool(state.get("live_trading_enabled"))
         user_live_confirmed = bool(state.get("live_confirmed_by_user"))
         return J({
             "configured": configured, "market": market,
             "environment": "live", "has_secret": configured,
             "server_live_enabled": server_live_enabled,
+            "user_live_enabled": user_live_enabled,
             "user_live_confirmed": user_live_confirmed,
-            "live_start_required": False,
-            "live_execution_hard_disabled": True,
-            "live_blocked": True,
+            "live_start_required": True,
+            "live_execution_hard_disabled": False,
+            "live_blocked": not (user_live_enabled and user_live_confirmed),
         })
     finally:
         db.close()
