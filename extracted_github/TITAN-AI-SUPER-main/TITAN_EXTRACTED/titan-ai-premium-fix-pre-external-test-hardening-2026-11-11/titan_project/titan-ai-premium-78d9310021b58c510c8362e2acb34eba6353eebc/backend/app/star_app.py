@@ -3085,7 +3085,7 @@ def _get_binance_live_adapter(market: str = None, db=None):
         enabled=bool(key_ref and secret_ref), environment="live", market=mkt,
         api_key_ref=key_ref, api_secret_ref=secret_ref,
         live_confirmed_by_user=confirmed,
-        live_worker_ready=False,
+        live_worker_ready=worker_ready,
     ))
 
 
