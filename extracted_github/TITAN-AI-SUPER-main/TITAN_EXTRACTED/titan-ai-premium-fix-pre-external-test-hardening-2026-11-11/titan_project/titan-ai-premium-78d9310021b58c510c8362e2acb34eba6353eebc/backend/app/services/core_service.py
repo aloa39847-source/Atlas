@@ -253,7 +253,8 @@ class TitanCoreService:
             # setting never start the worker or grant a fresh Live confirmation.
             state.live_trading_enabled = bool(getattr(state, "live_trading_enabled", False))
             if (str(getattr(state, "account_target", "") or "").lower() != "live"
-                    and str(getattr(state, "environment_mode", "") or "").lower() != "live"):
+                    or str(getattr(state, "environment_mode", "") or "").lower() != "live"):
+                state.live_trading_enabled = False
                 state.live_confirmed_by_user = False
             db.add(state)
         existing_rows = {
