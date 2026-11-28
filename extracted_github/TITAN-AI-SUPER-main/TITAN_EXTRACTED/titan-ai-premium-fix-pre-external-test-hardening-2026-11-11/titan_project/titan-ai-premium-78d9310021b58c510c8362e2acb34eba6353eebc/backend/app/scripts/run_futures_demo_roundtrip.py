@@ -92,11 +92,11 @@ def main() -> int:
             abort("futures_demo_account_read_failed", response=account)
         remote_positions = [
             row for row in account.get("positions", [])
-            if str(row.get("symbol", "")).upper() == SYMBOL
-            and abs(float(row.get("positionAmt", 0) or 0)) > 1e-10
+            if abs(float(row.get("positionAmt", 0) or 0)) > 1e-10
         ]
         if remote_positions:
-            abort("existing_btcusdt_futures_position_detected", positions=remote_positions)
+            abort("existing_futures_positions_detected_refusing_to_interfere",
+                  positions=remote_positions[:10])
         remote_orders = adapter.get_open_orders(SYMBOL)
         if not isinstance(remote_orders, list):
             abort("futures_demo_open_orders_unavailable")
