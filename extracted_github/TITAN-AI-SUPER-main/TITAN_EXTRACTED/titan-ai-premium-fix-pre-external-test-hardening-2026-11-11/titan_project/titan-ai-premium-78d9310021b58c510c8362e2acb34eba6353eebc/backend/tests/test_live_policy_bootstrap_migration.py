@@ -63,7 +63,7 @@ def test_bootstrap_revokes_stale_live_flags_without_stopping_demo_worker(tmp_pat
 
         assert state.environment_mode == "demo"
         assert state.account_target == "demo"
-        assert state.live_trading_enabled is bool(settings.live_trading_enabled)
+        assert state.live_trading_enabled is False
         assert state.live_confirmed_by_user is False
         assert state.emergency_stop is False
         assert state.bot_run_state == "stopped"
