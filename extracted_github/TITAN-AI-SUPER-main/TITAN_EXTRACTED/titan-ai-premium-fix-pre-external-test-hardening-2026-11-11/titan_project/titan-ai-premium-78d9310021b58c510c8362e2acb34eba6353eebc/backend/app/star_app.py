@@ -2650,6 +2650,8 @@ async def master_start(request):
                 state.bot_run_state = "stopped"
                 state.autonomous_enabled = False
                 state.live_confirmed_by_user = False
+                if selected_target == "live":
+                    state.live_trading_enabled = False
                 state.bot_stop_reason = started.get("error", "worker_start_failed")
                 state.bot_stopped_at = datetime.now(timezone.utc)
                 db.add(state)
@@ -2679,6 +2681,7 @@ async def master_start(request):
                 state = db.get(SystemState, 1)
                 if state is not None:
                     state.live_confirmed_by_user = False
+                    state.live_trading_enabled = False
                     state.bot_run_state = "stopped"
                     state.autonomous_enabled = False
                     state.bot_stop_reason = "live_start_failed"
@@ -3049,13 +3052,25 @@ def _get_binance_live_adapter(market: str = None, db=None):
     if mkt not in {"spot", "futures"}:
         raise ValueError("unsupported_live_market")
     state = core_service.get_state(db) if db is not None else {}
-    confirmed = bool(state.get("live_confirmed_by_user") and state.get("account_target") == "live")
+    confirmed = bool(
+        state.get("live_confirmed_by_user")
+        and state.get("live_trading_enabled")
+        and state.get("account_target") == "live"
+    )
+    try:
+        from app.services.demo_worker_supervisor import demo_worker_supervisor
+        worker = demo_worker_supervisor.status()
+        worker_ready = bool(
+            worker.get("running") is True and worker.get("account_target") == "live"
+        )
+    except Exception:
+        worker_ready = False
     if stored.get("configured"):
         return BinanceLiveAdapter(BinanceConfig(
             enabled=True, environment="live", market=mkt,
             api_key_ref=f"stored:live:{mkt}:api_key", api_secret_ref=f"stored:live:{mkt}:api_secret",
             live_confirmed_by_user=confirmed,
-            live_worker_ready=False,
+            live_worker_ready=worker_ready,
         ))
     prefix = f"BINANCE_LIVE_{mkt.upper()}"
     market_key, market_secret = os.getenv(f"{prefix}_API_KEY"), os.getenv(f"{prefix}_API_SECRET")
