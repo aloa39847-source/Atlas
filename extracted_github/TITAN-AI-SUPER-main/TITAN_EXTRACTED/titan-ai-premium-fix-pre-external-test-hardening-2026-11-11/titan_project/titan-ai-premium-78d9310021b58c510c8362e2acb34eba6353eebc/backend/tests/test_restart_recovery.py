@@ -43,7 +43,7 @@ def test_restart_recovery_revokes_live_approval_and_latches_emergency_stop(tmp_p
     try:
         db.add(SystemState(
             id=1, environment_mode="live", account_target="live", market_type="spot",
-            bot_run_state="executing", autonomous_enabled=True, live_confirmed_by_user=True,
+            bot_run_state="executing", autonomous_enabled=True, live_trading_enabled=True, live_confirmed_by_user=True,
             emergency_stop=False, risk_limits={}, status_summary={},
         ))
         db.commit()
@@ -52,8 +52,10 @@ def test_restart_recovery_revokes_live_approval_and_latches_emergency_stop(tmp_p
         assert result["recovered"] is True
         assert state.bot_run_state == "stopped"
         assert state.autonomous_enabled is False
+        assert state.live_trading_enabled is False
         assert state.live_confirmed_by_user is False
         assert state.emergency_stop is True
+        assert result["live_approval_revoked"] is True
         assert state.bot_stop_reason == "process_restart_recovery"
     finally:
         db.close()
@@ -72,6 +74,28 @@ def test_restart_recovery_does_not_change_already_stopped_state(tmp_path):
         result = recover_interrupted_worker(db)
         assert result == {"recovered": False, "reason": "no_interrupted_worker"}
         assert db.get(SystemState, 1).bot_run_state == "stopped"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_restart_recovery_stops_live_read_only_observer_without_emergency_latch(tmp_path):
+    engine, db = _db(tmp_path, "restart_live_observer.db")
+    try:
+        db.add(SystemState(
+            id=1, environment_mode="live", account_target="live", market_type="spot",
+            bot_run_state="running", autonomous_enabled=False, live_trading_enabled=False,
+            live_confirmed_by_user=False, emergency_stop=False, risk_limits={}, status_summary={},
+        ))
+        db.commit()
+        result = recover_interrupted_worker(db)
+        state = db.get(SystemState, 1)
+        assert result["recovered"] is True
+        assert result["live_approval_revoked"] is False
+        assert state.bot_run_state == "stopped"
+        assert state.live_trading_enabled is False
+        assert state.live_confirmed_by_user is False
+        assert state.emergency_stop is False
     finally:
         db.close()
         engine.dispose()
