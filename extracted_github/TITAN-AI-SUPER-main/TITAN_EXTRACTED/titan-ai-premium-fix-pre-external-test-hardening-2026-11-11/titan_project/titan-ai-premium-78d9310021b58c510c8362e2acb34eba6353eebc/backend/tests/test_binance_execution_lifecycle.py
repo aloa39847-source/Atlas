@@ -678,3 +678,39 @@ def test_core_control_accepts_live_start_only_after_fresh_confirmation(tmp_path,
     finally:
         db.close()
         engine.dispose()
+
+def test_final_execution_boundary_enforces_futures_margin_cap_at_selected_leverage(tmp_path, monkeypatch):
+    engine, db = _session(tmp_path)
+    state = db.get(SystemState, 1)
+    state.market_type = "futures"
+    state.bot_run_state = "running"
+    state.emergency_stop = False
+    db.add(state)
+    db.commit()
+
+    adapter = FakeTestnetAdapter({"ok": False, "sent_to_exchange": False, "error": "adapter_must_not_be_reached"})
+    monkeypatch.setattr(binance_execution_service, "adapter_for", lambda *args, **kwargs: adapter)
+    monkeypatch.setattr(binance_execution_service, "preflight", lambda *args, **kwargs: {"ready": True})
+
+    try:
+        result = binance_execution_service.execute_order(
+            db,
+            symbol="BTCUSDT",
+            side="BUY",
+            order_type="MARKET",
+            quantity=1.0,
+            price=100.0,
+            leverage=1.0,
+            idempotency_key="futures-margin-final-gate-001",
+            order_metadata={"intent": "open", "reference_price": 100.0},
+        )
+
+        assert result["ok"] is False
+        assert result["sent_to_exchange"] is False
+        assert result["error"] == "per_trade_notional_cap_exceeded"
+        assert result["max_notional_usdt"] == 30.0
+        assert result["max_initial_margin_usdt"] == 30.0
+        assert adapter.place_calls == 0
+    finally:
+        db.close()
+        engine.dispose()
