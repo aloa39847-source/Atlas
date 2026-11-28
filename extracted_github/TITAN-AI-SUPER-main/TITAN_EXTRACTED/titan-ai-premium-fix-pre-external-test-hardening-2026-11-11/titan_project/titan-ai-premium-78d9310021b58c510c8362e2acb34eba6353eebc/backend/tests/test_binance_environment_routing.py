@@ -405,6 +405,8 @@ def test_execution_service_rejects_live_without_explicit_user_confirmation(monke
 
 def test_live_adapter_transport_allows_signed_read_only_account_get(monkeypatch):
     import io
+    import json
+    import time
     adapter = BinanceLiveAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
         api_key_ref="env:BINANCE_LIVE_API_KEY",
@@ -415,12 +417,15 @@ def test_live_adapter_transport_allows_signed_read_only_account_get(monkeypatch)
     calls = []
     def fake_urlopen(request, timeout=15):
         calls.append((request.full_url, request.method, timeout))
+        if request.full_url == SPOT_LIVE_BASE + "/api/v3/time":
+            return io.BytesIO(json.dumps({"serverTime": int(time.time() * 1000)}).encode())
         return io.BytesIO(b'{"canTrade":true,"balances":[]}')
     monkeypatch.setattr("app.integrations.binance_adapter.urllib.request.urlopen", fake_urlopen)
     result = adapter.get_account()
     assert result["canTrade"] is True
-    assert calls and calls[0][0].startswith(SPOT_LIVE_BASE + "/api/v3/account?")
-    assert calls[0][1] == "GET"
+    assert calls[0][0] == SPOT_LIVE_BASE + "/api/v3/time"
+    assert calls[1][0].startswith(SPOT_LIVE_BASE + "/api/v3/account?")
+    assert calls[1][1] == "GET"
 
 
 def test_testnet_cancel_order_uses_signed_delete_and_exchange_order_identifier(monkeypatch):
