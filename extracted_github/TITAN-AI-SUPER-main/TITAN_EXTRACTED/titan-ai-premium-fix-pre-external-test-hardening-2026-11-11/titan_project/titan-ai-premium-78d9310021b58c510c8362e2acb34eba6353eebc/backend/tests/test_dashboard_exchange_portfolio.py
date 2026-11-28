@@ -53,7 +53,7 @@ def test_external_futures_portfolio_uses_signed_exchange_account_not_shadow_cash
     monkeypatch.setattr(star_app, "db_sess", lambda: db)
     monkeypatch.setattr(star_app, "require_user", lambda request, session: (SimpleNamespace(id=7), None))
     monkeypatch.setattr(star_app.core_service, "get_state", lambda session: {
-        "account_target": "testnet", "market_type": "futures",
+        "account_target": "testnet", "market": "futures",
     })
     account = {
         "canTrade": True,
@@ -117,7 +117,7 @@ def test_external_position_close_request_queues_for_matching_supervised_worker_o
         "bot_run_state": "running", "emergency_stop": False,
     })
     monkeypatch.setattr(demo_worker_supervisor, "status", lambda: {
-        "running": True, "account_target": "testnet", "market_type": "spot",
+        "running": True, "account_target": "testnet", "market": "spot",
     })
 
     response = asyncio.run(star_app.position_close_request(SimpleNamespace(
@@ -159,7 +159,7 @@ def test_live_position_close_requires_fresh_live_approval(monkeypatch):
         "live_trading_enabled": False, "live_confirmed_by_user": False,
     })
     monkeypatch.setattr(demo_worker_supervisor, "status", lambda: {
-        "running": True, "account_target": "live", "market_type": "futures",
+        "running": True, "account_target": "live", "market": "futures",
     })
 
     response = asyncio.run(star_app.position_close_request(SimpleNamespace(
