@@ -511,6 +511,8 @@ class TitanCoreService:
             target = str(account_target).strip().lower()
             if target not in {"demo", "testnet", "live"}:
                 raise ValueError("account_target_must_be_demo_testnet_or_live")
+            if target == "live" and live_confirm is not True:
+                raise ValueError("live_requires_fresh_explicit_user_confirmation")
             self.set_state(
                 db, account_target=target,
                 live_confirm=(live_confirm if target == "live" else None),
