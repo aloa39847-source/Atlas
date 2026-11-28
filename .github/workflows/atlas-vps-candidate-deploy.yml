@@ -110,7 +110,6 @@ jobs:
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
               -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
-              -e TITAN_LIVE_TRADING_ENABLED=false \
               "$1" >/dev/null
           }
 
