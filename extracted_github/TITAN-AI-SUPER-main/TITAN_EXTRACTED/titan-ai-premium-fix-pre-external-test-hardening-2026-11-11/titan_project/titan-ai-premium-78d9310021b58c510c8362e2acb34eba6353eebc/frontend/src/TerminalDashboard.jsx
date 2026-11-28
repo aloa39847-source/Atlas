@@ -667,7 +667,7 @@ export default function TerminalDashboard() {
         <button className="tt-secondary" onClick={()=>{refreshSystem();setTab('portfolio')}}>عرض المحفظة</button>
       </Panel>
       <Panel title={`المراكز المفتوحة (${positions.length})`} className="tt-positions">
-        {positions.length?positions.map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}{p.shadow?' · Shadow':p.exchange_verified?' · Binance':' · يحتاج مطابقة'}</span><b>{fmt(p.unrealized_pnl)} USDT</b><button className="tt-secondary" disabled={busy||!p.can_request_close||p.manual_close_requested||closingPositionIds.includes(p.id)} onClick={()=>closePosition(p)}>{p.manual_close_requested?'قيد الإغلاق':closingPositionIds.includes(p.id)?'جارٍ الطلب':p.can_request_close?'إغلاق':'غير متاح'}</button></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
+        {positions.length?positions.map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}{p.shadow?' · Shadow':p.exchange_verified?' · Binance':' · يحتاج مطابقة'}</span><b>{fmt(p.unrealized_pnl)} USDT</b><button className="tt-secondary tt-position-close" disabled={busy||!p.can_request_close||p.manual_close_requested||closingPositionIds.includes(p.id)} onClick={()=>closePosition(p)}>{p.manual_close_requested?'قيد الإغلاق':closingPositionIds.includes(p.id)?'جارٍ الطلب':p.can_request_close?'إغلاق':'غير متاح'}</button></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
         <button className="tt-secondary" onClick={()=>setTab('portfolio')}>تفاصيل المراكز</button>
       </Panel>
       <Panel title="آخر الصفقات" className="tt-trades">
