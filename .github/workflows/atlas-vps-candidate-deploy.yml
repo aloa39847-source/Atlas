@@ -203,6 +203,7 @@ jobs:
               -p 0.0.0.0:8000:8000 \
               -v "$PRODUCTION_VOLUME:/data" \
               --env-file "$RUNTIME_ENV_FILE" \\
+              --env-file "$RUNTIME_ENV_FILE" \\
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
