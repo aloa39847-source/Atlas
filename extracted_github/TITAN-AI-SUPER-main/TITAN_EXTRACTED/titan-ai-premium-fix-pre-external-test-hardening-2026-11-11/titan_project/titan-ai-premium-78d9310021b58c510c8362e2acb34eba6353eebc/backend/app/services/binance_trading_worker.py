@@ -46,6 +46,9 @@ def _flag_stop(db, reason: str, *, emergency: bool = True) -> None:
     state.bot_stop_reason = reason
     if emergency:
         state.emergency_stop = True
+    if str(getattr(state, "account_target", "demo") or "demo").lower() == "live":
+        state.live_trading_enabled = False
+        state.live_confirmed_by_user = False
     db.add(state)
     log_event(db, action="master.emergency_stop" if emergency else "master.worker_stop",
               severity="critical" if emergency else "warning",
@@ -66,6 +69,7 @@ def _read_control() -> dict[str, Any] | None:
             "market_type": str(state.market_type or "spot"),
             "bot_run_state": str(state.bot_run_state or "stopped"),
             "emergency_stop": bool(state.emergency_stop),
+            "live_trading_enabled": bool(state.live_trading_enabled),
             "live_confirmed_by_user": bool(state.live_confirmed_by_user),
             "risk_limits": dict(state.risk_limits or {}),
             "trading_paused": bool((state.risk_limits or {}).get("trading_paused", False)),
@@ -787,10 +791,11 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
     target, market = control["account_target"], control["market_type"]
     if target not in {"testnet", "live"}:
         raise RuntimeError("binance_worker_requires_testnet_or_live_account_target")
-    if target == "live":
-        # Hard release boundary: no confirmation flag or persisted state can
-        # authorize a real-money worker in this build.
-        raise RuntimeError("live_trading_hard_disabled_in_this_release")
+    if target == "live" and (
+        not control.get("live_trading_enabled")
+        or not control.get("live_confirmed_by_user")
+    ):
+        raise RuntimeError("live_requires_explicit_user_confirmation")
 
     # Verify the selected account connection and balances before reporting
     # the worker as running to the API/UI.
@@ -827,8 +832,10 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
             if (not control or control["emergency_stop"] or control["bot_run_state"] == "stopped"
                     or control["account_target"] != target or control["market_type"] != market):
                 return 0
-            if target == "live" and not control["live_confirmed_by_user"]:
-                raise RuntimeError("live_confirmation_revoked")
+            if target == "live" and (
+                not control["live_trading_enabled"] or not control["live_confirmed_by_user"]
+            ):
+                raise RuntimeError("live_user_approval_revoked")
             db = dbmod.SessionLocal()
             try:
                 state = db.get(SystemState, 1)
@@ -843,7 +850,10 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
                 if market == "futures":
                     _verify_futures_position_sync(db, adapter, target)
                 control = _read_control()
-                if not control or control["emergency_stop"] or control["bot_run_state"] == "stopped":
+                if (not control or control["emergency_stop"] or control["bot_run_state"] == "stopped"
+                        or (target == "live" and (
+                            not control["live_trading_enabled"] or not control["live_confirmed_by_user"]
+                        ))):
                     return 0
                 if _daily_loss_exceeded(db, target, market, equity, control["risk_limits"]):
                     _flag_stop(db, "daily_loss_limit_reached", emergency=True)
@@ -873,7 +883,10 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
                 for item in scan.get("items", []):
                     control = _read_control()
                     if (not control or control["emergency_stop"] or control["bot_run_state"] == "stopped"
-                            or control["account_target"] != target or control["market_type"] != market):
+                            or control["account_target"] != target or control["market_type"] != market
+                            or (target == "live" and (
+                                not control["live_trading_enabled"] or not control["live_confirmed_by_user"]
+                            ))):
                         return 0
                     _open_signal(
                         db, adapter, item, target, market, available, equity,
@@ -883,7 +896,10 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
                     # candidate is considered in the same scan cycle.
                     current_exposure, open_count = _exposure_snapshot(db, adapter, target, market, items)
                     latest = _read_control()
-                    if not latest or latest["emergency_stop"] or latest["bot_run_state"] == "stopped":
+                    if (not latest or latest["emergency_stop"] or latest["bot_run_state"] == "stopped"
+                            or (target == "live" and (
+                                not latest["live_trading_enabled"] or not latest["live_confirmed_by_user"]
+                            ))):
                         return 0
             except Exception as exc:
                 db.rollback()

@@ -1,6 +1,6 @@
 """Environment-isolated Binance adapter for Spot and USD-M Futures.
-Binance Live order execution is hard-disabled in this release; Live credentials
-may be used only for read-only monitoring. Testnet execution remains supervised.
+Live execution is available only to a supervised worker after explicit user
+approval and a successful Binance permission/risk preflight.
 """
 from __future__ import annotations
 
@@ -269,8 +269,12 @@ class BinanceTestnetAdapter:
             "execution_ready": False,
             "withdrawal_permissions": False if environment == "testnet" else None,
             "transfer_permissions": False if environment == "testnet" else None,
-            "live_blocked": environment == "live",
-            "live_execution_hard_disabled": environment == "live",
+            "live_blocked": environment == "live" and not (
+                self.config.live_confirmed_by_user and self.config.live_worker_ready
+            ),
+            "live_execution_hard_disabled": False,
+            "live_confirmation_required": environment == "live" and not self.config.live_confirmed_by_user,
+            "live_worker_required": environment == "live" and not self.config.live_worker_ready,
         }
         if configured:
             try:
@@ -333,10 +337,17 @@ class BinanceTestnetAdapter:
                         )
                         result["permissions_verified"] = restriction_error is None
                         result["permission_check"] = restriction_error or "ok"
-                        # This release is read-only for Live regardless of account/API permissions.
-                        result["execution_ready"] = False
-                        result["live_blocked"] = True
-                        result["live_execution_hard_disabled"] = True
+                        # Live requires explicit approval, a supervised worker,
+                        # trade permission, IP restriction and no withdrawal/transfer permissions.
+                        result["execution_ready"] = bool(
+                            restriction_error is None
+                            and acct.get("canTrade") is True
+                            and self.config.live_confirmed_by_user
+                            and self.config.live_worker_ready
+                        )
+                        result["live_blocked"] = not result["execution_ready"]
+                        result["live_execution_hard_disabled"] = False
+                        result["live_read_only"] = not result["execution_ready"]
             except Exception as e:
                 result["connected"] = False
                 result["account_check"] = str(e)
@@ -498,18 +509,18 @@ class BinanceTestnetAdapter:
             return {"ok": False, "sent_to_exchange": False, "error": "unsupported_binance_environment"}
         if self.config.market not in {"spot", "futures"}:
             return {"ok": False, "sent_to_exchange": False, "error": "unsupported_market"}
-        # Hard release boundary applies to every adapter instance, not only the
-        # Live subclass or the supervised worker. Live remains read-only.
         if self.config.environment == "live":
-            return {
-                "ok": False,
-                "sent_to_exchange": False,
-                "error": "live_trading_hard_disabled_in_this_release",
-            }
+            if not self.config.live_confirmed_by_user:
+                return {"ok": False, "sent_to_exchange": False,
+                        "error": "live_requires_explicit_user_confirmation"}
+            if not self.config.live_worker_ready:
+                return {"ok": False, "sent_to_exchange": False,
+                        "error": "live_supervised_worker_not_ready"}
         if not self.config.enabled:
             return {"ok": False, "sent_to_exchange": False, "error": "binance_execution_disabled"}
         if not self._api_key() or not self._api_secret():
-            return {"ok": False, "sent_to_exchange": False, "error": "testnet_credentials_missing"}
+            missing_error = "testnet_credentials_missing" if self.config.environment == "testnet" else "live_credentials_missing"
+            return {"ok": False, "sent_to_exchange": False, "error": missing_error}
         return None
 
     def _symbol_filters(self, symbol: str) -> dict[str, float]:
@@ -623,7 +634,7 @@ class BinanceTestnetAdapter:
         return max(0.0, float(row.get("free", 0) or 0))
 
     def set_leverage(self, symbol: str, leverage: float) -> dict[str, Any]:
-        """Set USD-M Futures Testnet leverage; TITAN hard cap is 10x."""
+        """Set USD-M Futures leverage after the environment-specific execution gate."""
         blocked = self._execution_ready()
         if blocked:
             return blocked
@@ -638,15 +649,17 @@ class BinanceTestnetAdapter:
         result = self._request("POST", "/fapi/v1/leverage", signed=True,
                                params={"symbol": symbol.replace("/", "").upper(), "leverage": int(lev)})
         return {"ok": isinstance(result, dict) and "error" not in result,
-                "testnet": True, "response": result, "leverage_requested": int(lev)}
+                "testnet": self.config.environment == "testnet",
+                "live": self.config.environment == "live",
+                "response": result, "leverage_requested": int(lev)}
 
     def set_margin_type(self, symbol: str, margin_type: str = "ISOLATED") -> dict[str, Any]:
-        """Require isolated USD-M Futures margin on Binance Testnet before opening orders."""
+        """Require isolated USD-M Futures margin before opening exposure."""
         blocked = self._execution_ready()
         if blocked:
             return blocked
-        if self.config.environment != "testnet" or self.config.market != "futures":
-            return {"ok": False, "sent_to_exchange": False, "error": "isolated_margin_testnet_futures_only"}
+        if self.config.environment not in {"testnet", "live"} or self.config.market != "futures":
+            return {"ok": False, "sent_to_exchange": False, "error": "isolated_margin_futures_only"}
         normalized_symbol = symbol.replace("/", "").upper()
         requested = str(margin_type or "").strip().upper()
         if requested != "ISOLATED":
@@ -656,7 +669,9 @@ class BinanceTestnetAdapter:
             params={"symbol": normalized_symbol, "marginType": "ISOLATED"},
         )
         if isinstance(result, dict) and "error" not in result:
-            return {"ok": True, "sent_to_exchange": True, "margin_type": "ISOLATED", "response": result}
+            return {"ok": True, "sent_to_exchange": True, "margin_type": "ISOLATED",
+                "testnet": self.config.environment == "testnet",
+                "live": self.config.environment == "live", "response": result}
         # Binance -4046 means the symbol is already in the requested margin mode.
         if isinstance(result, dict) and result.get("error") == "http_error":
             try:
@@ -789,7 +804,7 @@ class BinanceTestnetAdapter:
             return {"ok": False, "sent_to_exchange": False, "error": "leverage_outside_titan_cap", "max_leverage": 10, "integer_leverage_required": True}
         account = self.get_account()
         if not isinstance(account, dict) or account.get("error") or account.get("canTrade") is not True:
-            return {"ok": False, "sent_to_exchange": False, "error": "testnet_account_not_tradeable", "details": account}
+            return {"ok": False, "sent_to_exchange": False, "error": "binance_account_not_tradeable", "details": account}
 
         futures_position_params: dict[str, Any] = {}
         if market == MarketType.FUTURES:
@@ -1049,6 +1064,17 @@ class BinanceTestnetAdapter:
         blocked = self._execution_ready()
         if blocked:
             return blocked
+        if self.config.environment == "live":
+            restrictions = self._request(
+                "GET", "/sapi/v1/account/apiRestrictions", signed=True,
+            )
+            restriction_error = self._validate_live_api_restrictions(restrictions)
+            if restriction_error:
+                return {
+                    "ok": False, "sent_to_exchange": False,
+                    "error": "live_api_restrictions_not_verified",
+                    "details": restriction_error,
+                }
         if order_id is None and not client_order_id:
             return {"ok": False, "sent_to_exchange": False, "error": "order_identifier_required"}
         params: dict[str, Any] = {"symbol": symbol.replace("/", "").upper()}
@@ -1128,15 +1154,11 @@ class BinanceTestnetAdapter:
 
 
 class BinanceLiveAdapter(BinanceTestnetAdapter):
-    """Legacy Live adapter type; read-only monitoring only in this release."""
+    """Live adapter; writes remain gated by explicit approval and worker readiness."""
 
-    def _execution_ready(self) -> dict[str, Any]:
-        """Hard release boundary: Live is read-only; block every exchange-side write."""
-        return {
-            "ok": False,
-            "sent_to_exchange": False,
-            "error": "live_trading_hard_disabled_in_this_release",
-        }
+    def _execution_ready(self) -> dict[str, Any] | None:
+        return super()._execution_ready()
+
     name = "binance_live"
 
     def __init__(self, config: BinanceConfig | None = None):

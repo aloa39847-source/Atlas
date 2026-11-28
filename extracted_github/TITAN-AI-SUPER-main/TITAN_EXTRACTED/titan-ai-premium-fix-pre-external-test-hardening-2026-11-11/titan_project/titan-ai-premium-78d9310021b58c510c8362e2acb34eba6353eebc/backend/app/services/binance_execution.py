@@ -84,9 +84,12 @@ class BinanceExecutionService:
         if bool(state.emergency_stop) and not allow_emergency_exit:
             return {"ok": False, "ready": False, "error": "emergency_stop_active"}
         target = str(getattr(state, "account_target", "demo") or "demo").lower()
-        if target == "live":
+        if target == "live" and (
+            not bool(getattr(state, "live_trading_enabled", False))
+            or not bool(getattr(state, "live_confirmed_by_user", False))
+        ):
             return {"ok": False, "ready": False,
-                    "error": "live_trading_hard_disabled_in_this_release",
+                    "error": "live_requires_explicit_user_confirmation",
                     "orders_submitted": False}
         record = None
         try:
@@ -116,13 +119,12 @@ class BinanceExecutionService:
             return {"ok": False, "sent_to_exchange": False, "error": "system_state_missing"}
         target = str(getattr(state, "account_target", "demo") or "demo").lower()
         market = str(state.market_type or "spot")
-        if target == "live":
-            # This release is read-only for Live. Cancellation is still an
-            # exchange-side write and must remain disabled with order entry.
-            return {
-                "ok": False, "sent_to_exchange": False,
-                "error": "live_operations_disabled_by_server",
-            }
+        if target == "live" and (
+            not bool(getattr(state, "live_trading_enabled", False))
+            or not bool(getattr(state, "live_confirmed_by_user", False))
+        ):
+            return {"ok": False, "sent_to_exchange": False,
+                    "error": "live_requires_explicit_user_confirmation"}
         if target != "testnet":
             return {"ok": False, "sent_to_exchange": False, "error": "testnet_account_required"}
         order = db.get(OrderRecord, int(local_order_id))
@@ -135,7 +137,7 @@ class BinanceExecutionService:
         if not order.client_order_id and not order.exchange_order_id:
             return {"ok": False, "sent_to_exchange": False, "error": "exchange_order_identifier_missing"}
         try:
-            adapter = self.adapter_for(state, live_worker_ready=(target == "live"))
+            adapter = self.adapter_for(state, live_worker_ready=(target == "live" and state.bot_run_state in {"running", "analyzing", "executing"}))
             result = adapter.cancel_order(
                 order.symbol, order_id=order.exchange_order_id,
                 client_order_id=order.client_order_id,
@@ -203,9 +205,13 @@ class BinanceExecutionService:
         environment = target
         if target not in {"testnet", "live"}:
             return {"ok": False, "sent_to_exchange": False, "error": "external_execution_requires_binance_account"}
-        if target == "live":
+        if target == "live" and (
+            not bool(getattr(state, "live_trading_enabled", False))
+            or not bool(getattr(state, "live_confirmed_by_user", False))
+            or not live_worker_ready
+        ):
             return {"ok": False, "sent_to_exchange": False,
-                    "error": "live_trading_hard_disabled_in_this_release"}
+                    "error": "live_requires_active_worker_and_user_confirmation"}
         if not isinstance(idempotency_key, str) or len(idempotency_key.strip()) < 8:
             return {"ok": False, "sent_to_exchange": False, "error": "valid_idempotency_key_required"}
         # Idempotency lookup must precede worker/emergency-stop gates: a replay

@@ -17,8 +17,6 @@ services:
         sync: false
       - key: TITAN_ALLOWED_EMAILS
         sync: false
-      - key: TITAN_LIVE_TRADING_ENABLED
-        value: "false"
       - key: TITAN_DATABASE_URL
         value: sqlite:////tmp/titan.db
       - key: TITAN_DATA_DIR

@@ -103,7 +103,8 @@ def test_live_credentials_are_saved_for_read_only_monitoring_without_starting_tr
     monkeypatch.setattr(star_app, "db_sess", lambda: db)
     monkeypatch.setattr(star_app.core_service, "set_state", lambda *args, **kwargs: {"account_target": "live"})
     monkeypatch.setattr(star_app.core_service, "get_state", lambda session: {
-        "account_target": "live", "live_confirmed_by_user": False,
+        "account_target": "live", "live_trading_enabled": False,
+        "live_confirmed_by_user": False,
         "bot_run_state": "stopped",
     })
     from app.services.demo_worker_supervisor import demo_worker_supervisor
@@ -132,7 +133,7 @@ def test_live_credentials_reject_unsupported_market_before_storage(monkeypatch):
     assert called == []
 
 
-def test_live_status_reports_read_only_and_hard_disabled_in_this_release(monkeypatch):
+def test_live_status_reports_available_but_stopped_until_user_approval(monkeypatch):
     db = FakeDB()
     class FakeAdapter:
         def status(self):
@@ -148,13 +149,14 @@ def test_live_status_reports_read_only_and_hard_disabled_in_this_release(monkeyp
     payload = json.loads(response.body)
     assert response.status_code == 200
     assert payload["live_blocked"] is True
-    assert payload["server_live_enabled"] is False
-    assert payload["live_start_required"] is False
-    assert payload["live_execution_hard_disabled"] is True
+    assert payload["server_live_enabled"] is True
+    assert payload["user_live_enabled"] is False
+    assert payload["live_start_required"] is True
+    assert payload["live_execution_hard_disabled"] is False
     assert payload["user_live_confirmed"] is False
     assert payload["orders_submitted"] is False
-    assert "read-only monitoring only" in payload["note"]
-    assert "hard-disabled" in payload["note"]
+    assert "available" in payload["note"]
+    assert "credentials alone never submit orders" in payload["note"]
     assert db.closed is True
 
 

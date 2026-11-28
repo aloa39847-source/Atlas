@@ -39,7 +39,6 @@ jobs:
       BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
       BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
       TITAN_TESTNET_SYMBOL: ${{ github.event.inputs.symbol || 'BTCUSDT' }}
-      TITAN_LIVE_TRADING_ENABLED: "false"
       BINANCE_TESTNET_MARKET: "spot"
     steps:
       - name: Checkout PR merge ref
@@ -130,7 +129,6 @@ jobs:
           chmod 600 binance-testnet.env
           sudo -n docker run --rm --network host \
             --env-file "$REMOTE_DIR/binance-testnet.env" \
-            -e TITAN_LIVE_TRADING_ENABLED=false \
             -e BINANCE_TESTNET_MARKET=spot \
             -e TITAN_AUTH_REQUIRED=false \
             -e PYTHONDONTWRITEBYTECODE=1 \
@@ -164,4 +162,4 @@ jobs:
         shell: bash
         run: |
           echo "Spot Testnet permission smoke: order/test only; no order is submitted to the matching engine."
-          echo "Order submission is disabled and live trading is disabled."
+          echo "No Live credentials or Live endpoint are used by this Spot Testnet read-only smoke."

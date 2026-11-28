@@ -131,15 +131,17 @@ async def system_status(request: Request):
             return err
         state_snapshot = core_service.get_state(db)
         binance_status = {"status": "needs_external_service", "configured": False}
-        live_status = {"status": "disabled", "configured": False, "execution_ready": False}
+        live_status = {"status": "stopped", "configured": False, "execution_ready": False}
         try:
             binance_status = _get_binance_adapter(state_snapshot.get("market_type", "spot")).status()
         except Exception:
             pass
         try:
             live_status = _get_binance_live_adapter(state_snapshot.get("market_type", "spot"), db).status()
-            live_status["server_live_enabled"] = False
+            live_status["server_live_enabled"] = True
+            live_status["user_live_enabled"] = bool(state_snapshot.get("live_trading_enabled"))
             live_status["user_live_confirmed"] = bool(state_snapshot.get("live_confirmed_by_user"))
+            live_status["worker_stopped_by_default"] = state_snapshot.get("bot_run_state") == "stopped"
         except Exception:
             pass
         return J({
@@ -155,7 +157,7 @@ async def system_status(request: Request):
                 "ai_providers": provider_status(db),
             },
             "demo_worker": __import__("app.services.demo_worker_supervisor", fromlist=["demo_worker_supervisor"]).demo_worker_supervisor.status(),
-            "data_policy": {"live_market_data": False, "synthetic_labeled_available": True, "binance_public_available": True, "note": "Distinguish public read-only market data, supervised Binance Testnet execution, and Live read-only monitoring; Live order execution is hard-disabled in this release."},
+            "data_policy": {"live_market_data": False, "synthetic_labeled_available": True, "binance_public_available": True, "note": "Distinguish public read-only market data, supervised Binance Testnet execution, and Live execution that requires a fresh explicit user approval and a running supervised worker."},
         })
     finally:
         db.close()
@@ -2648,6 +2650,8 @@ async def master_start(request):
                 state.bot_run_state = "stopped"
                 state.autonomous_enabled = False
                 state.live_confirmed_by_user = False
+                if selected_target == "live":
+                    state.live_trading_enabled = False
                 state.bot_stop_reason = started.get("error", "worker_start_failed")
                 state.bot_stopped_at = datetime.now(timezone.utc)
                 db.add(state)
@@ -2677,6 +2681,7 @@ async def master_start(request):
                 state = db.get(SystemState, 1)
                 if state is not None:
                     state.live_confirmed_by_user = False
+                    state.live_trading_enabled = False
                     state.bot_run_state = "stopped"
                     state.autonomous_enabled = False
                     state.bot_stop_reason = "live_start_failed"
@@ -3047,13 +3052,25 @@ def _get_binance_live_adapter(market: str = None, db=None):
     if mkt not in {"spot", "futures"}:
         raise ValueError("unsupported_live_market")
     state = core_service.get_state(db) if db is not None else {}
-    confirmed = bool(state.get("live_confirmed_by_user") and state.get("account_target") == "live")
+    confirmed = bool(
+        state.get("live_confirmed_by_user")
+        and state.get("live_trading_enabled")
+        and state.get("account_target") == "live"
+    )
+    try:
+        from app.services.demo_worker_supervisor import demo_worker_supervisor
+        worker = demo_worker_supervisor.status()
+        worker_ready = bool(
+            worker.get("running") is True and worker.get("account_target") == "live"
+        )
+    except Exception:
+        worker_ready = False
     if stored.get("configured"):
         return BinanceLiveAdapter(BinanceConfig(
             enabled=True, environment="live", market=mkt,
             api_key_ref=f"stored:live:{mkt}:api_key", api_secret_ref=f"stored:live:{mkt}:api_secret",
             live_confirmed_by_user=confirmed,
-            live_worker_ready=False,
+            live_worker_ready=worker_ready,
         ))
     prefix = f"BINANCE_LIVE_{mkt.upper()}"
     market_key, market_secret = os.getenv(f"{prefix}_API_KEY"), os.getenv(f"{prefix}_API_SECRET")
@@ -3068,7 +3085,7 @@ def _get_binance_live_adapter(market: str = None, db=None):
         enabled=bool(key_ref and secret_ref), environment="live", market=mkt,
         api_key_ref=key_ref, api_secret_ref=secret_ref,
         live_confirmed_by_user=confirmed,
-        live_worker_ready=False,
+        live_worker_ready=worker_ready,
     ))
 
 
@@ -3123,16 +3140,26 @@ async def binance_live_status(request):
         adapter = _get_binance_live_adapter(market, db)
         status = adapter.status()
         state = core_service.get_state(db)
+        worker = __import__(
+            "app.services.demo_worker_supervisor", fromlist=["demo_worker_supervisor"]
+        ).demo_worker_supervisor.status()
+        live_enabled = bool(state.get("live_trading_enabled"))
+        live_confirmed = bool(state.get("live_confirmed_by_user"))
+        worker_running = bool(
+            worker.get("running") is True and worker.get("account_target") == "live"
+        )
         return J({
             **status,
-            "live_blocked": True,
-            "server_live_enabled": False,
-            "user_live_confirmed": bool(state.get("live_confirmed_by_user")),
-            "live_start_required": False,
-            "live_execution_hard_disabled": True,
+            "live_blocked": not (live_enabled and live_confirmed and worker_running and status.get("execution_ready")),
+            "server_live_enabled": True,
+            "user_live_enabled": live_enabled,
+            "user_live_confirmed": live_confirmed,
+            "live_start_required": not worker_running,
+            "live_execution_hard_disabled": False,
             "selected_account": state.get("account_target"),
+            "worker_running": worker_running,
             "orders_submitted": False,
-            "note": ("Live account is connected for read-only monitoring only. Live order execution is hard-disabled in this release."),
+            "note": ("Live is available but stopped. Explicitly enable and confirm Live, then start the supervised worker; credentials alone never submit orders."),
         })
     except Exception as exc:
         return J({"ok": False, "error": str(exc)}, 400)
@@ -3554,7 +3581,7 @@ async def binance_live_save(request):
                       "worker": observer, "live_status": status,
                       "state": core_service.get_state(db),
                       "live_trading_started": False,
-                      "note": ("Live account connected. TITAN is reading the account and analyzing the market in read-only mode. Live order execution is hard-disabled in this release."
+                      "note": ("Live credentials are saved. TITAN may monitor and analyze the account, but trading remains stopped until you explicitly enable and start Live."
                                if observer.get("ok") else
                                "Live credentials are saved, but the read-only analysis worker did not start. The bot remains stopped; inspect the worker error before retrying.")})
         finally:
@@ -3574,16 +3601,18 @@ async def binance_live_creds_status(request):
     try:
         state = core_service.get_state(db)
         configured = bool(creds.get("configured"))
-        server_live_enabled = False
+        server_live_enabled = True
+        user_live_enabled = bool(state.get("live_trading_enabled"))
         user_live_confirmed = bool(state.get("live_confirmed_by_user"))
         return J({
             "configured": configured, "market": market,
             "environment": "live", "has_secret": configured,
             "server_live_enabled": server_live_enabled,
+            "user_live_enabled": user_live_enabled,
             "user_live_confirmed": user_live_confirmed,
-            "live_start_required": False,
-            "live_execution_hard_disabled": True,
-            "live_blocked": True,
+            "live_start_required": True,
+            "live_execution_hard_disabled": False,
+            "live_blocked": not (user_live_enabled and user_live_confirmed),
         })
     finally:
         db.close()
