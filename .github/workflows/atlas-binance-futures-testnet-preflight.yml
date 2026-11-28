@@ -132,12 +132,18 @@ jobs:
           if max_qty > 0 and quantity > max_qty:
               raise SystemExit("Minimum valid BTCUSDT market quantity exceeds maxQty.")
           quantity_text = format(quantity.normalize(), "f")
+          params_mode_test = {"timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
+          query_mode_test = urllib.parse.urlencode(params_mode_test)
+          sig_mode_test = hmac.new(SECRET, query_mode_test.encode(), hashlib.sha256).hexdigest()
+          mode_for_test = get("/fapi/v1/positionSide/dual", {**params_mode_test, "signature": sig_mode_test})
+          if not isinstance(mode_for_test, dict) or not isinstance(mode_for_test.get("dualSidePosition"), bool):
+              raise SystemExit("Futures Demo position mode unavailable for safe order-test validation.")
           test_params = {
               "symbol": "BTCUSDT", "side": "BUY", "type": "MARKET",
               "quantity": quantity_text, "newOrderRespType": "ACK",
               "timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000,
           }
-          if bool(mode.get("dualSidePosition")):
+          if bool(mode_for_test.get("dualSidePosition")):
               test_params["positionSide"] = "LONG"
           test_query = urllib.parse.urlencode(test_params)
           test_params["signature"] = hmac.new(SECRET, test_query.encode(), hashlib.sha256).hexdigest()
