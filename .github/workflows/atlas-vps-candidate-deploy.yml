@@ -50,8 +50,8 @@ jobs:
           test -n "${VPS_SSH_KEY}"
           test -n "${VPS_KNOWN_HOSTS}"
           install -m 700 -d "${RUNNER_TEMP}/atlas-ssh"
-          printf '%s\\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
-          printf '%s\\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
           chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
 
       - name: Stage, verify, and promote the tested image on the VPS
@@ -65,9 +65,10 @@ jobs:
           test -n "${VPS_USER}"
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           SCP=(scp -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          REMOTE_TAR="/tmp/atlas-production-${GITHUB_SHA}.tar.gz"
+          DEPLOY_SHA="${{ github.event.workflow_run.head_sha }}"
+          REMOTE_TAR="/tmp/atlas-production-${DEPLOY_SHA}.tar.gz"
           "${SCP[@]}" "${RUNNER_TEMP}/atlas-production-image.tar.gz" "${VPS_USER}@${VPS_HOST}:${REMOTE_TAR}"
-          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${GITHUB_SHA}' '${REMOTE_TAR}'" <<'REMOTE'
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${DEPLOY_SHA}' '${REMOTE_TAR}'" <<'REMOTE'
           set -euo pipefail
           SHA="$1"
           TAR="$2"
@@ -104,6 +105,17 @@ jobs:
           d image inspect "$OLD_IMAGE" >/dev/null
 
           # Stage against a disposable empty volume, not the live SQLite database.
+          # Remove the old CI candidate if present. It may have been sharing
+          # the production volume, so it must not remain running beside primary.
+          if d container inspect "$LEGACY_CANDIDATE" >/dev/null 2>&1; then
+            MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$LEGACY_CANDIDATE")"
+            if [ "$MANAGED" != "github-actions" ]; then
+              echo "Refusing to stop unmanaged container $LEGACY_CANDIDATE" >&2
+              exit 1
+            fi
+            d rm -f "$LEGACY_CANDIDATE" >/dev/null
+          fi
+
           if d container inspect "$STAGING" >/dev/null 2>&1; then
             MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$STAGING")"
             test "$MANAGED" = "github-actions"
@@ -145,17 +157,6 @@ jobs:
             exit 1
           fi
           echo "STAGING_VERIFIED commit=$SHA"
-
-          # Remove the old CI candidate if present. It may have been sharing
-          # the production volume, so it must not remain running beside primary.
-          if d container inspect "$LEGACY_CANDIDATE" >/dev/null 2>&1; then
-            MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$LEGACY_CANDIDATE")"
-            if [ "$MANAGED" != "github-actions" ]; then
-              echo "Refusing to stop unmanaged container $LEGACY_CANDIDATE" >&2
-              exit 1
-            fi
-            d rm -f "$LEGACY_CANDIDATE" >/dev/null
-          fi
 
           run_primary() {
             d run -d --name "$PRIMARY" \
