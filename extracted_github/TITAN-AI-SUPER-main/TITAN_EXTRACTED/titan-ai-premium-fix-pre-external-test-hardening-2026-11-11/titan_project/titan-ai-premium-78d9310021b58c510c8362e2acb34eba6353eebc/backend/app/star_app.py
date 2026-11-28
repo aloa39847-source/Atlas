@@ -3130,6 +3130,10 @@ async def position_close_request(request):
             result = shadow_service.close_shadow_position(
                 db, position_id=position.id, close_price=close_price,
             )
+            if result.get("ok"):
+                db.commit()
+            else:
+                db.rollback()
             return J(result, 200 if result.get("ok") else 409)
         market = state.get("market_type")
         if target not in {"testnet", "live"} or position.environment_mode != target or position.market_type != market:
