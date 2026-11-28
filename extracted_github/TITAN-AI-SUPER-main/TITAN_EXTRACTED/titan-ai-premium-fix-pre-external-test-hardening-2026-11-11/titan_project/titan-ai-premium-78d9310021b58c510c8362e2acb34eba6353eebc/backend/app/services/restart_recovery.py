@@ -49,4 +49,5 @@ def recover_interrupted_worker(db: Session) -> dict:
         "previous_state": previous_state,
         "account_target": target,
         "automatic_resume": False,
+        "live_approval_revoked": bool(target == "live" and live_execution_was_approved),
     }
