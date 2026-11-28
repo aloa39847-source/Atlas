@@ -519,7 +519,8 @@ class BinanceTestnetAdapter:
         if not self.config.enabled:
             return {"ok": False, "sent_to_exchange": False, "error": "binance_execution_disabled"}
         if not self._api_key() or not self._api_secret():
-            return {"ok": False, "sent_to_exchange": False, "error": "binance_credentials_missing"}
+            missing_error = "testnet_credentials_missing" if self.config.environment == "testnet" else "live_credentials_missing"
+            return {"ok": False, "sent_to_exchange": False, "error": missing_error}
         return None
 
     def _symbol_filters(self, symbol: str) -> dict[str, float]:
