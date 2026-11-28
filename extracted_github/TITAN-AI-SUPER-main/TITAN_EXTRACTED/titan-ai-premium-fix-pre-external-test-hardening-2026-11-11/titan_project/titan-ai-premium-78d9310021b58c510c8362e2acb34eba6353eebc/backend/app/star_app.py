@@ -2877,29 +2877,284 @@ async def portfolio(request):
             return err
         env = request.query_params.get("environment_mode", "demo")
         market = request.query_params.get("market_type", "spot")
-        if market not in {"spot", "futures"}:
-            return J({"ok": False, "error": "unsupported_shadow_portfolio_market"}, 400)
-        result = shadow_service.get_portfolio(db, env=env, market=market)
-        symbols = {str(position.get("symbol")) for position in result.get("positions", []) if position.get("symbol")}
-        refresh = {"ok": True, "updated": 0, "source": "none"}
-        if symbols:
+        if env not in {"demo", "testnet", "live"} or market not in {"spot", "futures"}:
+            return J({"ok": False, "error": "unsupported_portfolio_target"}, 400)
+
+        # Demo is an internal Shadow ledger. Never present its synthetic cash
+        # balance as a Binance Testnet or Live account balance.
+        if env == "demo":
+            result = shadow_service.get_portfolio(db, env=env, market=market)
+            symbols = {
+                str(position.get("symbol"))
+                for position in result.get("positions", [])
+                if position.get("symbol")
+            }
+            refresh = {"ok": True, "updated": 0, "source": "none"}
+            if symbols:
+                try:
+                    from app.engines.market_data import MarketDataEngine
+                    prices = MarketDataEngine().get_public_last_prices(symbols, market_type=market)
+                    updated = shadow_service.update_mark_prices(db, env=env, market=market, prices=prices)
+                    if updated:
+                        shadow_service.record_snapshot(db, env=env, market=market)
+                        db.commit()
+                        result = shadow_service.get_portfolio(db, env=env, market=market)
+                    refresh = {
+                        "ok": bool(prices), "updated": updated,
+                        "source": "binance_futures_mark_price" if market == "futures" else "binance_spot_public_ticker",
+                    }
+                except Exception as exc:
+                    db.rollback()
+                    refresh = {"ok": False, "updated": 0, "error": type(exc).__name__}
+            for position in result.get("positions", []):
+                position["can_request_close"] = True
+                position["manual_close_requested"] = False
+                position["source"] = "titan_shadow"
+                position["exchange_verified"] = False
+            result["account_sync"] = {"ok": True, "source": "internal_shadow_ledger"}
+            result["mark_price_refresh"] = refresh
+            return J(result)
+
+        state = core_service.get_state(db)
+        if state.get("account_target") != env or state.get("market_type") != market:
+            return J({"ok": False, "error": "portfolio_target_does_not_match_selected_account"}, 409)
+
+        local_positions = db.execute(select(PositionRecord).where(
+            PositionRecord.environment_mode == env,
+            PositionRecord.market_type == market,
+            PositionRecord.status == "open",
+            PositionRecord.shadow.is_(False),
+        ).order_by(PositionRecord.id.desc())).scalars().all()
+        local_orders = db.execute(select(OrderRecord).where(
+            OrderRecord.environment_mode == env,
+            OrderRecord.market_type == market,
+            OrderRecord.shadow.is_(False),
+        ).order_by(OrderRecord.id.desc()).limit(50)).scalars().all()
+
+        def number(value, default=0.0):
+            if isinstance(value, bool):
+                return default
             try:
-                from app.engines.market_data import MarketDataEngine
-                prices = MarketDataEngine().get_public_last_prices(symbols, market_type=market)
-                updated = shadow_service.update_mark_prices(db, env=env, market=market, prices=prices)
-                if updated:
-                    shadow_service.record_snapshot(db, env=env, market=market)
-                    db.commit()
-                    result = shadow_service.get_portfolio(db, env=env, market=market)
-                refresh = {
-                    "ok": bool(prices), "updated": updated,
-                    "source": "binance_futures_mark_price" if market == "futures" else "binance_spot_public_ticker",
-                }
-            except Exception as exc:
-                db.rollback()
-                refresh = {"ok": False, "updated": 0, "error": type(exc).__name__}
-        result["mark_price_refresh"] = refresh
-        return J(result)
+                value = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return default
+            return value if math.isfinite(value) else default
+
+        def local_position_payload(position, *, exchange_verified=False, can_request_close=False):
+            metadata = position.metadata_json if isinstance(position.metadata_json, dict) else {}
+            return {
+                "id": position.id,
+                "symbol": position.symbol,
+                "side": position.side,
+                "quantity": number(position.quantity),
+                "entry_avg_price": number(position.entry_avg_price),
+                "mark_price": number(position.mark_price, number(position.entry_avg_price)),
+                "unrealized_pnl": number(position.unrealized_pnl),
+                "realized_pnl": number(position.realized_pnl),
+                "fees_total": number(position.fees_total),
+                "leverage": number(position.leverage, 1.0),
+                "status": position.status,
+                "shadow": False,
+                "source": "local_ledger",
+                "exchange_verified": bool(exchange_verified),
+                "can_request_close": bool(can_request_close),
+                "manual_close_requested": bool(metadata.get("manual_close_requested")),
+                "management_status": "managed_by_atlas" if can_request_close else "exchange_reconciliation_required",
+            }
+
+        account = {}
+        account_sync = {
+            "ok": False,
+            "source": "binance_signed_account",
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "error": None,
+        }
+        try:
+            adapter = _get_binance_adapter(market)
+            account = adapter.get_account()
+            if not isinstance(account, dict) or account.get("error"):
+                raise RuntimeError("binance_account_sync_failed")
+            account_sync.update({
+                "ok": True,
+                "account_can_trade": account.get("canTrade") if market == "spot" else account.get("canTrade", True),
+            })
+        except Exception as exc:
+            account_sync["error"] = type(exc).__name__
+
+        positions = []
+        asset_balances = []
+        cash_balance = None
+        equity_estimate = None
+        if market == "futures":
+            if account_sync["ok"]:
+                matched_local_ids = set()
+                local_by_key = {}
+                for local in local_positions:
+                    metadata = local.metadata_json if isinstance(local.metadata_json, dict) else {}
+                    position_side = str(metadata.get("futures_position_side") or "").upper()
+                    if position_side not in {"LONG", "SHORT"}:
+                        position_side = "LONG" if str(local.side).lower() in {"long", "buy"} else "SHORT"
+                    local_by_key.setdefault((str(local.symbol).upper(), position_side), []).append(local)
+
+                for raw in account.get("positions", []) if isinstance(account.get("positions"), list) else []:
+                    symbol = str(raw.get("symbol") or "").upper()
+                    amount = number(raw.get("positionAmt"))
+                    if not symbol or abs(amount) <= 1e-12:
+                        continue
+                    side = "long" if amount > 0 else "short"
+                    raw_position_side = str(raw.get("positionSide") or "BOTH").upper()
+                    key_side = raw_position_side if raw_position_side in {"LONG", "SHORT"} else side.upper()
+                    matches = local_by_key.get((symbol, key_side), [])
+                    local = matches.pop(0) if matches else None
+                    if local is not None:
+                        matched_local_ids.add(local.id)
+                    quantity = abs(amount)
+                    local_quantity = number(local.quantity) if local is not None else 0.0
+                    can_close = bool(local is not None and local_quantity > 0 and local_quantity <= quantity + 1e-8)
+                    metadata = local.metadata_json if local is not None and isinstance(local.metadata_json, dict) else {}
+                    positions.append({
+                        "id": local.id if local is not None else f"exchange:{symbol}:{key_side}",
+                        "symbol": symbol,
+                        "side": side,
+                        "position_side": raw_position_side,
+                        "quantity": quantity,
+                        "entry_avg_price": number(raw.get("entryPrice")),
+                        "mark_price": number(raw.get("markPrice")),
+                        "unrealized_pnl": number(raw.get("unrealizedProfit", raw.get("unRealizedProfit"))),
+                        "realized_pnl": number(local.realized_pnl) if local is not None else 0.0,
+                        "fees_total": number(local.fees_total) if local is not None else 0.0,
+                        "leverage": number(raw.get("leverage"), number(local.leverage, 1.0) if local is not None else 1.0),
+                        "status": "open",
+                        "shadow": False,
+                        "source": "binance_exchange",
+                        "exchange_verified": True,
+                        "can_request_close": can_close,
+                        "manual_close_requested": bool(metadata.get("manual_close_requested")),
+                        "management_status": "managed_by_atlas" if can_close else "untracked_exchange_position",
+                    })
+                for local in local_positions:
+                    if local.id not in matched_local_ids:
+                        positions.append(local_position_payload(local, exchange_verified=False, can_request_close=False))
+            else:
+                positions = [local_position_payload(p) for p in local_positions]
+
+            if account_sync["ok"]:
+                cash_balance = number(account.get("availableBalance"), None)
+                equity_estimate = number(account.get("totalMarginBalance", account.get("totalWalletBalance")), None)
+                unrealized_pnl = number(account.get("totalUnrealizedProfit"))
+            else:
+                unrealized_pnl = sum(number(p.unrealized_pnl) for p in local_positions)
+        else:
+            balances = account.get("balances", []) if account_sync["ok"] else []
+            balance_map = {}
+            for item in balances if isinstance(balances, list) else []:
+                asset = str(item.get("asset") or "").upper()
+                free = number(item.get("free"))
+                locked = number(item.get("locked"))
+                if not asset:
+                    continue
+                balance_map[asset] = {"free": free, "locked": locked, "total": free + locked}
+                if free + locked > 0:
+                    asset_balances.append({"asset": asset, "free": free, "locked": locked, "total": free + locked})
+            usdt = balance_map.get("USDT", {})
+            cash_balance = usdt.get("total") if account_sync["ok"] else None
+            unrealized_pnl = sum(number(p.unrealized_pnl) for p in local_positions)
+            for local in local_positions:
+                symbol = str(local.symbol).upper()
+                base_asset = symbol[:-4] if symbol.endswith("USDT") else ""
+                available_base = number(balance_map.get(base_asset, {}).get("free")) if base_asset else 0.0
+                can_close = bool(account_sync["ok"] and base_asset and available_base + 1e-8 >= number(local.quantity))
+                positions.append(local_position_payload(local, exchange_verified=can_close, can_request_close=can_close))
+
+        realized_pnl = sum(number(p.realized_pnl) for p in local_positions)
+        fees_total = sum(number(o.fees_paid) for o in local_orders)
+        exposure = sum(abs(number(p.get("quantity")) * number(p.get("mark_price"))) for p in positions)
+        snapshot = {
+            "id": None,
+            "cash_balance": cash_balance,
+            "equity_estimate": equity_estimate,
+            "unrealized_pnl": unrealized_pnl,
+            "realized_pnl": realized_pnl,
+            "fees_total": fees_total,
+            "exposure_notional": exposure,
+            "positions_open": len(positions),
+        }
+        orders = [{
+            "id": order.id, "symbol": order.symbol, "side": order.side,
+            "type": order.order_type, "quantity": number(order.quantity),
+            "filled_quantity": number(order.filled_quantity), "price": number(order.price),
+            "avg_fill_price": number(order.avg_fill_price), "status": order.status,
+            "shadow": False, "fees_paid": number(order.fees_paid),
+            "idempotency_key": order.idempotency_key,
+        } for order in local_orders]
+        return J({
+            "snapshot": snapshot,
+            "positions": positions,
+            "orders": orders,
+            "asset_balances": asset_balances,
+            "account_sync": account_sync,
+            "mark_price_refresh": {
+                "ok": bool(account_sync["ok"]), "updated": 0,
+                "source": "binance_signed_account_snapshot",
+            },
+        })
+    finally:
+        db.close()
+
+
+async def position_close_request(request):
+    db = db_sess()
+    try:
+        user, err = require_user(request, db)
+        if err:
+            return err
+        try:
+            position_id = int(request.path_params.get("position_id"))
+        except (TypeError, ValueError, OverflowError):
+            return J({"ok": False, "error": "invalid_position_id"}, 400)
+        position = db.get(PositionRecord, position_id)
+        if position is None or position.status != "open" or number if False else False:
+            return J({"ok": False, "error": "open_position_not_found"}, 404)
+        if position.shadow is True:
+            close_price = position.mark_price or position.entry_avg_price
+            result = shadow_service.close_shadow_position(
+                db, position_id=position.id, close_price=close_price,
+            )
+            return J(result, 200 if result.get("ok") else 409)
+        state = core_service.get_state(db)
+        target = state.get("account_target")
+        market = state.get("market_type")
+        if target not in {"testnet", "live"} or position.environment_mode != target or position.market_type != market:
+            return J({"ok": False, "error": "position_does_not_match_selected_binance_account"}, 409)
+        active_states = {"running", "analyzing", "executing", "waiting_data"}
+        if state.get("emergency_stop") or state.get("bot_run_state") not in active_states:
+            return J({"ok": False, "error": "supervised_trading_worker_must_be_running"}, 409)
+        from app.services.demo_worker_supervisor import demo_worker_supervisor
+        worker = demo_worker_supervisor.status()
+        if (not worker.get("running") or worker.get("account_target") != target
+                or worker.get("market_type") != market):
+            return J({"ok": False, "error": "matching_supervised_worker_not_running"}, 409)
+        if target == "live" and not (
+            state.get("live_trading_enabled") is True and state.get("live_confirmed_by_user") is True
+        ):
+            return J({"ok": False, "error": "live_execution_not_explicitly_approved"}, 409)
+        metadata = dict(position.metadata_json) if isinstance(position.metadata_json, dict) else {}
+        if metadata.get("manual_close_requested") is True:
+            return J({
+                "ok": True, "queued": True, "already_queued": True,
+                "position_id": position.id, "note": "A supervised close request is already pending.",
+            }, 202)
+        metadata["manual_close_requested"] = True
+        metadata["manual_close_requested_at"] = datetime.now(timezone.utc).isoformat()
+        metadata["manual_close_requested_by"] = getattr(user, "id", None)
+        position.metadata_json = metadata
+        db.add(position)
+        db.commit()
+        return J({
+            "ok": True, "queued": True, "position_id": position.id,
+            "symbol": position.symbol,
+            "note": "Close request queued for the supervised Binance worker; no direct order was sent by this endpoint.",
+        }, 202)
     finally:
         db.close()
 
