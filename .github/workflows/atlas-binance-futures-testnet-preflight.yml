@@ -79,7 +79,17 @@ jobs:
           query = urllib.parse.urlencode(params)
           signature = hmac.new(SECRET, query.encode(), hashlib.sha256).hexdigest()
           account = get("/fapi/v3/account", {**params, "signature": signature})
+          if isinstance(account, dict) and "code" in account:
+              print("BINANCE_ACCOUNT_ERROR_CODE=" + str(account.get("code")))
+              print("BINANCE_ACCOUNT_ERROR_MESSAGE=" + str(account.get("msg", "no message"))[:500])
+              raise SystemExit("Binance returned an API error for the signed account request.")
           if not isinstance(account, dict) or "canTrade" not in account:
+              print("BINANCE_ACCOUNT_RESPONSE_TYPE=" + type(account).__name__)
+              if isinstance(account, dict):
+                  print("BINANCE_ACCOUNT_RESPONSE_KEYS=" + ",".join(sorted(account.keys())[:40]))
+                  print("BINANCE_ACCOUNT_RESPONSE=" + json.dumps(account, sort_keys=True)[:1200])
+              else:
+                  print("BINANCE_ACCOUNT_RESPONSE=" + repr(account)[:1200])
               raise SystemExit("Unexpected Futures account payload; permission not verified.")
           print("FUTURES_DEMO_SIGNED_ACCOUNT_AUTH=OK")
           print(f"FUTURES_DEMO_CAN_TRADE={bool(account['canTrade'])}")
