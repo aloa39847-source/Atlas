@@ -83,16 +83,16 @@ jobs:
               print("BINANCE_ACCOUNT_ERROR_CODE=" + str(account.get("code")))
               print("BINANCE_ACCOUNT_ERROR_MESSAGE=" + str(account.get("msg", "no message"))[:500])
               raise SystemExit("Binance returned an API error for the signed account request.")
-          if not isinstance(account, dict) or "canTrade" not in account:
+          if not isinstance(account, dict) or not {"assets", "positions"}.issubset(account):
               print("BINANCE_ACCOUNT_RESPONSE_TYPE=" + type(account).__name__)
               if isinstance(account, dict):
                   print("BINANCE_ACCOUNT_RESPONSE_KEYS=" + ",".join(sorted(account.keys())[:40]))
                   print("BINANCE_ACCOUNT_RESPONSE=" + json.dumps(account, sort_keys=True)[:1200])
               else:
                   print("BINANCE_ACCOUNT_RESPONSE=" + repr(account)[:1200])
-              raise SystemExit("Unexpected Futures account payload; permission not verified.")
+              raise SystemExit("Unexpected Futures account payload; signed account access not verified.")
           print("FUTURES_DEMO_SIGNED_ACCOUNT_AUTH=OK")
-          print(f"FUTURES_DEMO_CAN_TRADE={bool(account['canTrade'])}")
+          print("FUTURES_DEMO_SIGNED_ACCOUNT_FIELDS=OK")
 
           params2 = {"timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
           query2 = urllib.parse.urlencode(params2)
