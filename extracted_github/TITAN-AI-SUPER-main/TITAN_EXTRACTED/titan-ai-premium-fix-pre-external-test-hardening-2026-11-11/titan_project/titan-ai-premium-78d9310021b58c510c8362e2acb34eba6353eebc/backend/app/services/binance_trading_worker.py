@@ -347,6 +347,12 @@ def _manage_positions(db, adapter, scan_items: dict[str, dict], target: str, mar
         db.add(position)
         db.commit()
         meta = position.metadata_json if isinstance(position.metadata_json, dict) else {}
+        if meta.get("manual_close_requested") is True:
+            _close_position(
+                db, adapter, position, price, target, market,
+                exit_reason="manual_close",
+            )
+            continue
         stop = float(meta.get("stop_loss") or 0)
         take = float(meta.get("take_profit") or 0)
         hit_stop = stop > 0 and (price <= stop if position.side in {"long", "long_spot"} else price >= stop)
