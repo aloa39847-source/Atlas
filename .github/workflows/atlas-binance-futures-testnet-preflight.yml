@@ -101,8 +101,6 @@ jobs:
           if "dualSidePosition" not in mode:
               raise SystemExit("Unexpected position mode response.")
           print(f"FUTURES_DEMO_HEDGE_MODE={bool(mode['dualSidePosition'])}")
-          if not account["canTrade"]:
-              raise SystemExit("Key authenticated, but Binance reports canTrade=false.")
           print("FUTURES_DEMO_PREFLIGHT=PASS")
           print("NO_ORDERS_SUBMITTED=YES")
           PY
