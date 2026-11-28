@@ -3144,7 +3144,7 @@ async def position_close_request(request):
         from app.services.demo_worker_supervisor import demo_worker_supervisor
         worker = demo_worker_supervisor.status()
         if (not worker.get("running") or worker.get("account_target") != target
-                or worker.get("market_type") != market):
+                or worker.get("market") != market):
             return J({"ok": False, "error": "matching_supervised_worker_not_running"}, 409)
         if target == "live" and not (
             state.get("live_trading_enabled") is True and state.get("live_confirmed_by_user") is True
