@@ -116,7 +116,7 @@ ENGINE_INTEGRATION_MAP = {
     "decision_making": {"mode": "decision_pipeline", "integration": "TitanCoreService.analyze -> DecisionEngine.decide", "decision_evidence": True, "authority": "final_deterministic_decision"},
     "risk_management": {"mode": "independent_guardrail", "integration": "DecisionEngine RiskEngine plus supervised worker risk checks", "decision_evidence": True, "authority": "independent_veto"},
     "portfolio_management": {"mode": "decision_pipeline", "integration": "Open-position exposure/count checks before decision sizing", "decision_evidence": True, "authority": "exposure_guardrail"},
-    "trade_execution": {"mode": "supervised_execution", "integration": "Binance Spot/Futures Testnet execution via supervised worker; Live execution is hard-disabled in this release", "decision_evidence": False, "authority": "testnet_worker_only_live_hard_disabled"},
+    "trade_execution": {"mode": "supervised_execution", "integration": "Binance Spot/Futures Testnet and explicitly user-approved Live execution via supervised worker", "decision_evidence": False, "authority": "supervised_worker_with_explicit_live_approval"},
     "position_management": {"mode": "position_lifecycle", "integration": "Persistent position ledger and supervised exchange reconciliation", "decision_evidence": False, "authority": "no_independent_order_authority"},
     "backtesting": {"mode": "on_demand", "integration": "BacktestEngine and portfolio backtest endpoints", "decision_evidence": False, "authority": "simulation_only"},
     "ai_learning": {"mode": "learning_context", "integration": "Historical outcome memory supplied to DecisionEngine and learning APIs", "decision_evidence": True, "authority": "advisory_no_auto_strategy_change"},
@@ -249,9 +249,9 @@ class TitanCoreService:
             if not getattr(state, "bot_run_state", None):
                 state.bot_run_state = "stopped"
 
-            # Live execution is hard-disabled in this release. Bootstrap must never
-            # infer or grant real-money execution capability from persisted state.
-            state.live_trading_enabled = bool(settings.live_trading_enabled)
+            # Preserve the user's persisted Live switch. Credentials or a deployment
+            # setting never start the worker or grant a fresh Live confirmation.
+            state.live_trading_enabled = bool(getattr(state, "live_trading_enabled", False))
             if (str(getattr(state, "account_target", "") or "").lower() != "live"
                     and str(getattr(state, "environment_mode", "") or "").lower() != "live"):
                 state.live_confirmed_by_user = False
@@ -297,10 +297,10 @@ class TitanCoreService:
             "safety": {
                 "allow_demo_to_live_auto": settings.allow_demo_to_live_auto,
                 "allow_withdrawal_permissions": settings.allow_withdrawal_permissions,
-                "note": "A Binance Testnet account may be authenticated for read-only checks, but its worker remains stopped until API-key TRADE permission is independently validated and the full preflight passes. Live credentials, if configured, are read-only; Live order execution is hard-disabled in this release and cannot be enabled by dashboard confirmation or environment variables. Withdrawal/transfer permissions are never supported.",
+                "note": "Live and Testnet workers remain stopped until the user explicitly enables and starts the selected account, credentials and Binance permissions pass preflight, and risk checks pass. Live approval is revoked on stop and must be confirmed again on the next start. Withdrawal and transfer permissions are never supported.",
             },
             "master_control": {
-                "start_requires": ["account_target_selected", "connectivity_or_data_check", "compliance_check", "risk_limits", "no_duplicate_run", "live_execution_hard_disabled_by_server"],
+                "start_requires": ["account_target_selected", "connectivity_or_data_check", "compliance_check", "risk_limits", "no_duplicate_run", "fresh_live_user_confirmation_for_live"],
                 "stop_default": "stop_new_only",
                 "emergency_stop": "independent_flag_blocks_new_actions",
             },
@@ -335,8 +335,8 @@ class TitanCoreService:
             str(account_target or "").strip().lower() == "live"
             or str(environment_mode or "").strip().lower() == EnvironmentMode.LIVE.value
         )
-        if requested_live and live_confirm is True and not bool(settings.live_trading_enabled):
-            raise ValueError("live_trading_disabled_by_server")
+        if requested_live and live_confirm is not None and type(live_confirm) is not bool:
+            raise ValueError("live_confirmation_must_be_boolean")
         if account_target:
             at = str(account_target).strip().lower()
             if at not in {"demo", "testnet", "live"}:
@@ -346,13 +346,13 @@ class TitanCoreService:
             # Selecting Live only enables read-only account monitoring. A
             # separate explicit Start action is required to confirm execution.
             s.live_confirmed_by_user = bool(live_confirm is True and at == "live")
-            s.live_trading_enabled = bool(settings.live_trading_enabled)
+            s.live_trading_enabled = bool(live_confirm is True and at == "live")
         if environment_mode:
             env = EnvironmentMode(environment_mode)
             s.environment_mode = env.value
             s.account_target = "live" if env == EnvironmentMode.LIVE else "demo"
             s.live_confirmed_by_user = bool(live_confirm is True and env == EnvironmentMode.LIVE)
-            s.live_trading_enabled = bool(settings.live_trading_enabled)
+            s.live_trading_enabled = bool(live_confirm is True and env == EnvironmentMode.LIVE)
         if market_type:
             s.market_type = MarketType(market_type).value
         if autonomous_enabled is not None:
@@ -371,6 +371,7 @@ class TitanCoreService:
                 s.bot_stopped_at = _utcnow()
                 s.bot_stop_reason = "emergency_stop"
                 s.live_confirmed_by_user = False
+                s.live_trading_enabled = False
                 log_event(db, action="master.emergency_stop", severity="warning", message="Emergency stop activated: new actions must halt.")
         db.add(s)
         record_config_change(db, actor="api", scope="system", key="state", old_value=old, new_value=self.get_state(db), reason="User/API state update", approved=True)
@@ -504,14 +505,12 @@ class TitanCoreService:
                 "note": "Safety checks passed. Emergency stop cleared, but no worker was started."}
 
     def start_bot(self, db: Session, *, account_target: str | None = None, live_confirm: bool = False) -> dict[str, Any]:
-        # Live order execution is hard-disabled in this release. The guard below
-        # remains defense in depth if persisted state or runtime settings are altered.
+        # Live execution requires both the persisted user switch and a fresh
+        # explicit confirmation on every start; merely saving API credentials is insufficient.
         if account_target is not None:
             target = str(account_target).strip().lower()
             if target not in {"demo", "testnet", "live"}:
                 raise ValueError("account_target_must_be_demo_testnet_or_live")
-            if target == "live":
-                raise ValueError("live_trading_hard_disabled_in_this_release")
             self.set_state(
                 db, account_target=target,
                 live_confirm=(live_confirm if target == "live" else None),
@@ -521,8 +520,12 @@ class TitanCoreService:
             self.set_state(db, account_target="live", live_confirm=True)
             s = self._state(db)
         target = str(getattr(s, "account_target", "demo") or "demo").lower()
-        if target == "live":
-            raise ValueError("live_trading_hard_disabled_in_this_release")
+        if target == "live" and (
+            live_confirm is not True
+            or not bool(getattr(s, "live_trading_enabled", False))
+            or not bool(getattr(s, "live_confirmed_by_user", False))
+        ):
+            raise ValueError("live_requires_fresh_explicit_user_confirmation")
         market = str(s.market_type or "spot").lower()
         if target not in {"demo", "testnet", "live"}:
             raise ValueError("unsupported_account_target")
@@ -597,8 +600,9 @@ class TitanCoreService:
         s.bot_stopped_at = _utcnow()
         s.bot_stop_reason = reason
         s.autonomous_enabled = False
-        # A stop always revokes the prior Live approval; the next Live start
-        # requires a fresh, explicit user confirmation.
+        # Stopping Live turns its user-controlled execution switch off. The next
+        # start requires the user to enable and confirm it again.
+        s.live_trading_enabled = False
         s.live_confirmed_by_user = False
         db.add(s)
         log_event(db, action="master.stop", severity="warning", message=f"Bot stopped: {reason}.", details={"close_positions_requested": bool(close_positions), "note": "Stops new actions/orders. Open positions are NOT auto-closed unless explicitly handled by a verified execution adapter."},
