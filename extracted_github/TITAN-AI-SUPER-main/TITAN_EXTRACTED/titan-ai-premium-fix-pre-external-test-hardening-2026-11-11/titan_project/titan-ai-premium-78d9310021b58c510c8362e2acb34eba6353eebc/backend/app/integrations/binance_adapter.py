@@ -669,6 +669,11 @@ class BinanceTestnetAdapter:
         result["stepSize"] = market_step or lot_step
         result["lotStepSize"] = lot_step
         result["marketStepSize"] = market_step or lot_step
+        if self.config.environment == "testnet" and self.config.market == "futures":
+            result["minNotional"] = max(
+                float(result.get("minNotional") or 0.0),
+                _FUTURES_TESTNET_MIN_NOTIONAL_USDT,
+            )
         if not result.get("tickSize") and not result.get("stepSize"):
             raise RuntimeError("required_exchange_filters_missing")
         return result
