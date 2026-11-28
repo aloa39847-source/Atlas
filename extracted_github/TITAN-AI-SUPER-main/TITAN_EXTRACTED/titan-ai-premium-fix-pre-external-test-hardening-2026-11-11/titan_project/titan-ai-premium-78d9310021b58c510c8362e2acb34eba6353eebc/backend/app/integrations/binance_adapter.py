@@ -58,6 +58,11 @@ _SERVER_TIME_OFFSET_LOCK = threading.Lock()
 _SERVER_TIME_OFFSET_CACHE: dict[str, tuple[int, float]] = {}
 _SERVER_TIME_OFFSET_TTL_SECONDS = 60.0
 
+# Binance Futures Demo rejects MARKET orders below 50 USDT even when the
+# published symbol filter reports a lower notional. Keep sizing and order/test
+# permission checks aligned with the actual Demo endpoint response.
+_FUTURES_TESTNET_MIN_NOTIONAL_USDT = 50.0
+
 
 def _rate_limit_remaining() -> float:
     with _RATE_LIMIT_LOCK:
@@ -483,6 +488,8 @@ class BinanceTestnetAdapter:
             if not math.isfinite(step) or step <= 0 or not math.isfinite(minimum) or minimum <= 0:
                 raise RuntimeError("market_quantity_filters_unavailable")
             minimum_notional = float(filters.get("minNotional") or 0)
+            if self.config.market == "futures":
+                minimum_notional = max(minimum_notional, _FUTURES_TESTNET_MIN_NOTIONAL_USDT)
             required_quantity = max(minimum, minimum_notional / reference if minimum_notional > 0 else minimum)
             quantity = math.ceil((required_quantity / step) - 1e-12) * step
             if not math.isfinite(quantity) or quantity <= 0 or (maximum > 0 and quantity > maximum):
