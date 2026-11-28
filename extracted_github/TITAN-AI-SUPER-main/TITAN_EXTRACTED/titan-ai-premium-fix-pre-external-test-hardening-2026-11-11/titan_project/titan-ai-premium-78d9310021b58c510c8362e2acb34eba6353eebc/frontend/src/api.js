@@ -129,6 +129,7 @@ export const api = {
   binanceTestnetOrders: (market) => req(`/api/binance/testnet/orders${market ? `?market=${market}` : ''}`),
   binanceTestnetReconcile: (market) => req(`/api/binance/testnet/reconcile${market ? `?market=${market}` : ''}`),
   portfolio: (env='demo', market='spot') => req(`/api/portfolio?environment_mode=${encodeURIComponent(env)}&market_type=${encodeURIComponent(market)}`),
+  positionCloseRequest: (positionId) => req(`/api/positions/${positionId}/close`, { method: 'POST', body: JSON.stringify({}) }),
   shadowOrder: (payload) => req('/api/shadow/order', { method: 'POST', body: JSON.stringify(payload) }),
   shadowClose: (payload) => req('/api/shadow/close', { method: 'POST', body: JSON.stringify(payload) }),
   shadowProtection: (payload) => req('/api/shadow/protection', { method: 'POST', body: JSON.stringify(payload) }),
