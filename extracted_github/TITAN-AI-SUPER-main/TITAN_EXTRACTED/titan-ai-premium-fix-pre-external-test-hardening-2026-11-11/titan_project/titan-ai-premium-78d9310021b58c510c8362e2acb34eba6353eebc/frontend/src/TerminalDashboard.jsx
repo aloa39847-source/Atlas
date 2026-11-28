@@ -59,6 +59,7 @@ export default function TerminalDashboard() {
   const [latestDecision,setLatestDecision] = useState(null)
   const [busy,setBusy] = useState(false)
   const [message,setMessage] = useState('')
+  const [closingPositionIds,setClosingPositionIds] = useState([])
   const [orderSide,setOrderSide] = useState('buy')
   const [quantity,setQuantity] = useState('0.001')
   const [orderType,setOrderType] = useState('market')
@@ -536,6 +537,34 @@ export default function TerminalDashboard() {
     } catch(e) {setMessage('فشل الإجراء: '+e.message)} finally {setBusy(false)}
   }
 
+  async function closePosition(position) {
+    if(!position?.can_request_close || position.manual_close_requested) {
+      setMessage('لا يمكن إرسال الإغلاق قبل تطابق المركز مع حساب Binance أو اكتمال طلب إغلاقه الحالي.')
+      return
+    }
+    const accountLabel = position.shadow ? 'Demo Shadow' : selectedTarget === 'live' ? 'Binance Live الحقيقي' : 'Binance Testnet'
+    const accepted = window.confirm(
+      position.shadow
+        ? `تأكيد إغلاق مركز المحاكاة ${position.symbol} بسعر السوق المسجل؟`
+        : `تأكيد طلب إغلاق ${position.symbol} على ${accountLabel}؟ سيُرسل العامل الخاضع للمراقبة أمر إغلاق فقط، ولن يفتح مركزاً جديداً.`
+    )
+    if(!accepted) return
+    setClosingPositionIds(current => current.includes(position.id) ? current : [...current, position.id])
+    setBusy(true);setMessage('')
+    try {
+      const result = await api.positionCloseRequest(position.id)
+      await refreshSystem()
+      setMessage(result?.queued
+        ? 'تم وضع طلب الإغلاق في قائمة العامل المحمي؛ لم يرسل هذا الزر أمراً مباشراً إلى Binance.'
+        : 'تم إغلاق مركز Demo Shadow وتحديث المحفظة.')
+    } catch(e) {
+      setMessage('تعذر طلب إغلاق المركز: '+e.message)
+    } finally {
+      setClosingPositionIds(current => current.filter(id => id !== position.id))
+      setBusy(false)
+    }
+  }
+
   async function submitShadow(e) {
     e.preventDefault()
     if(selectedTarget!=='demo') {
@@ -634,11 +663,11 @@ export default function TerminalDashboard() {
       </Panel>
       <Panel title="المحفظة" className="tt-wallet">
         <strong className="tt-balance">{balance===null?'—':fmt(balance)} <small>USDT</small></strong>
-        <span className="tt-muted">الرصيد من سجل TITAN الداخلي · {positions.length} مركز مفتوح</span>
+        <span className="tt-muted">{selectedTarget==='demo'?'الرصيد من سجل TITAN الداخلي':'الرصيد من حساب Binance الموقّع'} · {positions.length} مركز مفتوح</span>
         <button className="tt-secondary" onClick={()=>{refreshSystem();setTab('portfolio')}}>عرض المحفظة</button>
       </Panel>
       <Panel title={`المراكز المفتوحة (${positions.length})`} className="tt-positions">
-        {positions.length?positions.slice(0,5).map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}</span><b>{fmt(p.unrealized_pnl)} USDT</b></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
+        {positions.length?positions.map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}{p.shadow?' · Shadow':p.exchange_verified?' · Binance':' · يحتاج مطابقة'}</span><b>{fmt(p.unrealized_pnl)} USDT</b><button className="tt-mini-btn" disabled={busy||!p.can_request_close||p.manual_close_requested||closingPositionIds.includes(p.id)} onClick={()=>closePosition(p)}>{p.manual_close_requested?'قيد الإغلاق':closingPositionIds.includes(p.id)?'جارٍ الطلب':p.can_request_close?'إغلاق':'غير متاح'}</button></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
         <button className="tt-secondary" onClick={()=>setTab('portfolio')}>تفاصيل المراكز</button>
       </Panel>
       <Panel title="آخر الصفقات" className="tt-trades">
