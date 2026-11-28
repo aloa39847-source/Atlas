@@ -1,4 +1,4 @@
-name: Atlas VPS Candidate Auto Deploy
+name: Atlas VPS Verified Production Deploy
 
 on:
   workflow_run:
@@ -10,17 +10,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: atlas-vps-candidate-deploy
+  group: atlas-vps-production-deploy
   cancel-in-progress: false
 
 jobs:
-  deploy-candidate:
+  deploy-primary:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       PROJECT_DIR: extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/titan_project/titan-ai-premium-78d9310021b58c510c8362e2acb34eba6353eebc
       IMAGE_TAG: titan-ai:candidate-${{ github.event.workflow_run.head_sha }}
@@ -37,8 +37,8 @@ jobs:
           test -f "${PROJECT_DIR}/Dockerfile"
           docker build --pull -f "${PROJECT_DIR}/Dockerfile" -t "${IMAGE_TAG}" "${PROJECT_DIR}"
           docker image inspect "${IMAGE_TAG}" >/dev/null
-          docker save "${IMAGE_TAG}" | gzip -1 > "${RUNNER_TEMP}/atlas-candidate-image.tar.gz"
-          test -s "${RUNNER_TEMP}/atlas-candidate-image.tar.gz"
+          docker save "${IMAGE_TAG}" | gzip -1 > "${RUNNER_TEMP}/atlas-production-image.tar.gz"
+          test -s "${RUNNER_TEMP}/atlas-production-image.tar.gz"
 
       - name: Configure verified SSH access
         shell: bash
@@ -50,11 +50,11 @@ jobs:
           test -n "${VPS_SSH_KEY}"
           test -n "${VPS_KNOWN_HOSTS}"
           install -m 700 -d "${RUNNER_TEMP}/atlas-ssh"
-          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
-          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+          printf '%s\\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
+          printf '%s\\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
           chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
 
-      - name: Transfer image and deploy isolated candidate with rollback
+      - name: Stage, verify, and promote the tested image on the VPS
         shell: bash
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -65,47 +65,105 @@ jobs:
           test -n "${VPS_USER}"
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           SCP=(scp -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          REMOTE_TAR="/tmp/atlas-candidate-${GITHUB_SHA}.tar.gz"
-          "${SCP[@]}" "${RUNNER_TEMP}/atlas-candidate-image.tar.gz" "${VPS_USER}@${VPS_HOST}:${REMOTE_TAR}"
+          REMOTE_TAR="/tmp/atlas-production-${GITHUB_SHA}.tar.gz"
+          "${SCP[@]}" "${RUNNER_TEMP}/atlas-production-image.tar.gz" "${VPS_USER}@${VPS_HOST}:${REMOTE_TAR}"
           "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${GITHUB_SHA}' '${REMOTE_TAR}'" <<'REMOTE'
           set -euo pipefail
           SHA="$1"
-          IMAGE="titan-ai:candidate-$SHA"
-          CANDIDATE="titan-ai-candidate-auto"
-          VOLUME="titan-ai-candidate-auto-data"
-          PORT="18002"
           TAR="$2"
+          IMAGE="titan-ai:candidate-$SHA"
+          PRIMARY="titan-ai-primary"
+          LEGACY_CANDIDATE="titan-ai-candidate-auto"
+          STAGING="titan-ai-staging-$SHA"
+          STAGING_VOLUME="atlas-staging-data-$SHA"
+          PRODUCTION_VOLUME="titan-ai-candidate-auto-data"
+          STAGING_PORT="18002"
           d() { sudo -n docker "$@"; }
 
-          cleanup() { rm -f "$TAR"; }
+          cleanup() {
+            d rm -f "$STAGING" >/dev/null 2>&1 || true
+            d volume rm "$STAGING_VOLUME" >/dev/null 2>&1 || true
+            rm -f "$TAR"
+          }
           trap cleanup EXIT
 
           d load -i "$TAR"
           d image inspect "$IMAGE" >/dev/null
-          d volume create "$VOLUME" >/dev/null
 
-          OLD_IMAGE=""
-          if d container inspect "$CANDIDATE" >/dev/null 2>&1; then
-            MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$CANDIDATE")"
-            if [ "$MANAGED" != "github-actions" ]; then
-              echo "Refusing to replace an unmanaged container named $CANDIDATE" >&2
-              exit 1
-            fi
-            OLD_IMAGE="$(d inspect --format '{{.Config.Image}}' "$CANDIDATE")"
-            d stop "$CANDIDATE" >/dev/null
-            d rm "$CANDIDATE" >/dev/null
-          elif command -v ss >/dev/null 2>&1 && ss -ltnH | awk '{print $4}' | grep -Eq "[:.]$PORT$"; then
-            echo "Port $PORT is already occupied; refusing to interfere with another service" >&2
+          # Refuse to deploy if the expected production container/data volume
+          # cannot be identified exactly. Never create, copy, or delete production data.
+          d container inspect "$PRIMARY" >/dev/null
+          PRIMARY_STATE="$(d inspect --format '{{.State.Status}}' "$PRIMARY")"
+          test "$PRIMARY_STATE" = "running"
+          OLD_IMAGE="$(d inspect --format '{{.Config.Image}}' "$PRIMARY")"
+          OLD_COMMIT="$(d inspect --format '{{ index .Config.Labels "com.atlas.commit" }}' "$PRIMARY")"
+          DATA_VOLUME="$(d inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$PRIMARY")"
+          test "$DATA_VOLUME" = "$PRODUCTION_VOLUME"
+          d port "$PRIMARY" 8000/tcp | grep -Eq '(^|:)8000$'
+          test -n "$OLD_IMAGE"
+          d image inspect "$OLD_IMAGE" >/dev/null
+
+          # Stage against a disposable empty volume, not the live SQLite database.
+          if d container inspect "$STAGING" >/dev/null 2>&1; then
+            MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$STAGING")"
+            test "$MANAGED" = "github-actions"
+            d rm -f "$STAGING" >/dev/null
+          fi
+          if d volume inspect "$STAGING_VOLUME" >/dev/null 2>&1; then
+            MANAGED_VOLUME="$(d volume inspect --format '{{ index .Labels "com.atlas.managed-by" }}' "$STAGING_VOLUME")"
+            test "$MANAGED_VOLUME" = "github-actions"
+            d volume rm "$STAGING_VOLUME" >/dev/null
+          fi
+          d volume create --label com.atlas.managed-by=github-actions "$STAGING_VOLUME" >/dev/null
+          d run -d --name "$STAGING" \
+            --label com.atlas.managed-by=github-actions \
+            --label "com.atlas.commit=$SHA" \
+            --restart unless-stopped \
+            -p "127.0.0.1:$STAGING_PORT:8000" \
+            -v "$STAGING_VOLUME:/data" \
+            -e TITAN_APP_ENV=production \
+            -e TITAN_AUTH_REQUIRED=true \
+            -e TITAN_DATA_DIR=/data \
+            -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
+            "$IMAGE" >/dev/null
+
+          healthy() {
+            PORT="$1"
+            for attempt in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:$PORT/api/health" | grep -q '"ok":true' \
+                && curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then
+                AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/auth/status" || true)"
+                if [ "$AUTH_CODE" = "200" ]; then return 0; fi
+              fi
+              sleep 2
+            done
+            return 1
+          }
+
+          if ! healthy "$STAGING_PORT"; then
+            echo "Staging health/frontend/auth checks failed; production was not touched." >&2
             exit 1
           fi
+          echo "STAGING_VERIFIED commit=$SHA"
 
-          run_candidate() {
-            d run -d --name "$CANDIDATE" \
+          # Remove the old CI candidate if present. It may have been sharing
+          # the production volume, so it must not remain running beside primary.
+          if d container inspect "$LEGACY_CANDIDATE" >/dev/null 2>&1; then
+            MANAGED="$(d inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$LEGACY_CANDIDATE")"
+            if [ "$MANAGED" != "github-actions" ]; then
+              echo "Refusing to stop unmanaged container $LEGACY_CANDIDATE" >&2
+              exit 1
+            fi
+            d rm -f "$LEGACY_CANDIDATE" >/dev/null
+          fi
+
+          run_primary() {
+            d run -d --name "$PRIMARY" \
               --label com.atlas.managed-by=github-actions \
               --label "com.atlas.commit=$SHA" \
               --restart unless-stopped \
-              -p "127.0.0.1:$PORT:8000" \
-              -v "$VOLUME:/data" \
+              -p 0.0.0.0:8000:8000 \
+              -v "$PRODUCTION_VOLUME:/data" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
@@ -113,36 +171,37 @@ jobs:
               "$1" >/dev/null
           }
 
-          healthy() {
-            for attempt in $(seq 1 30); do
-              if curl -fsS "http://127.0.0.1:$PORT/api/health" | grep -q '"ok":true'; then
-                return 0
-              fi
-              sleep 2
-            done
-            return 1
-          }
-
-          if ! run_candidate "$IMAGE" || ! healthy; then
-            echo "New candidate failed health verification; rolling back" >&2
-            d rm -f "$CANDIDATE" >/dev/null 2>&1 || true
-            if [ -n "$OLD_IMAGE" ]; then
-              run_candidate "$OLD_IMAGE"
-              if healthy; then
-                echo "Previous candidate restored and healthy"
-              else
-                echo "Rollback container started but health verification failed" >&2
-              fi
+          # Promotion is a short stop/start window. Only one container may
+          # write to the production SQLite volume at a time.
+          d stop --time 30 "$PRIMARY" >/dev/null
+          d rm "$PRIMARY" >/dev/null
+          if ! run_primary "$IMAGE" || ! healthy 8000; then
+            echo "New primary failed; restoring the previous image on the same data volume." >&2
+            d rm -f "$PRIMARY" >/dev/null 2>&1 || true
+            if d run -d --name "$PRIMARY" \
+              --label com.atlas.managed-by=github-actions \
+              --label "com.atlas.commit=$OLD_COMMIT" \
+              --restart unless-stopped \
+              -p 0.0.0.0:8000:8000 \
+              -v "$PRODUCTION_VOLUME:/data" \
+              -e TITAN_APP_ENV=production \
+              -e TITAN_AUTH_REQUIRED=true \
+              -e TITAN_DATA_DIR=/data \
+              -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
+              "$OLD_IMAGE" >/dev/null && healthy 8000; then
+              echo "ROLLBACK_VERIFIED previous_commit=$OLD_COMMIT image=$OLD_IMAGE"
+            else
+              echo "CRITICAL: automatic rollback could not be health-verified." >&2
             fi
             exit 1
           fi
 
-          echo "CANDIDATE_DEPLOYED commit=$SHA port=$PORT"
-          curl -fsS "http://127.0.0.1:$PORT/api/health"
+          echo "ATLAS_PRIMARY_DEPLOYED commit=$SHA previous_commit=$OLD_COMMIT"
+          curl -fsS "http://127.0.0.1:8000/api/health"
           echo
           REMOTE
 
       - name: Remove temporary SSH material
         if: always()
         shell: bash
-        run: rm -rf "${RUNNER_TEMP}/atlas-ssh" "${RUNNER_TEMP}/atlas-candidate-image.tar.gz"
+        run: rm -rf "${RUNNER_TEMP}/atlas-ssh" "${RUNNER_TEMP}/atlas-production-image.tar.gz"
