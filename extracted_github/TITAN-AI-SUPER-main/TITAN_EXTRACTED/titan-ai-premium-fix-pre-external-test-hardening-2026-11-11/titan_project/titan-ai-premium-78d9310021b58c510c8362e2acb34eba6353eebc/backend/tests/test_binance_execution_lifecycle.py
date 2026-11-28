@@ -327,7 +327,7 @@ def test_uncertain_submission_lookup_with_mismatched_client_order_id_stays_unkno
         engine.dispose()
 
 
-def test_live_order_cancel_is_disabled_in_read_only_release(tmp_path, monkeypatch):
+def test_live_order_cancel_requires_active_user_approval(tmp_path, monkeypatch):
     engine, db = _session(tmp_path)
     adapter_calls = []
     monkeypatch.setattr(
@@ -346,7 +346,7 @@ def test_live_order_cancel_is_disabled_in_read_only_release(tmp_path, monkeypatc
 
         assert result["ok"] is False
         assert result["sent_to_exchange"] is False
-        assert result["error"] == "live_operations_disabled_by_server"
+        assert result["error"] == "live_requires_explicit_user_confirmation"
         assert adapter_calls == []
     finally:
         db.close()
@@ -602,44 +602,35 @@ def test_futures_entry_persists_and_passes_expected_position_leg(
         engine.dispose()
 
 
-def test_live_execution_is_hard_disabled_even_when_server_and_user_flags_are_true(tmp_path, monkeypatch):
-    from app.services import binance_execution as execution_module
-
+def test_live_execution_requires_explicit_confirmation_before_exchange_access(tmp_path, monkeypatch):
     engine, db = _session(tmp_path)
     state = db.get(SystemState, 1)
     state.account_target = "live"
     state.environment_mode = "live"
-    state.live_trading_enabled = True
-    state.live_confirmed_by_user = True
+    state.live_trading_enabled = False
+    state.live_confirmed_by_user = False
     state.bot_run_state = "running"
     db.add(state)
     db.commit()
 
     adapter_calls = []
-    monkeypatch.setattr(execution_module.settings, "live_trading_enabled", True)
     monkeypatch.setattr(
         binance_execution_service, "adapter_for",
         lambda *args, **kwargs: adapter_calls.append((args, kwargs)),
     )
     try:
         result = binance_execution_service.execute_order(
-            db,
-            symbol="BTCUSDT",
-            side="BUY",
-            order_type="market",
-            quantity=0.001,
-            price=50000.0,
-            leverage=1.0,
-            reduce_only=False,
-            idempotency_key="live-hard-lock-service-0001",
+            db, symbol="BTCUSDT", side="BUY", order_type="market",
+            quantity=0.001, price=50000.0, leverage=1.0, reduce_only=False,
+            idempotency_key="live-confirmation-required-0001",
             live_worker_ready=True,
         )
         preflight = binance_execution_service.preflight(db, live_worker_ready=True)
         assert result["ok"] is False
         assert result["sent_to_exchange"] is False
-        assert result["error"] == "live_trading_hard_disabled_in_this_release"
+        assert result["error"] == "live_requires_active_worker_and_user_confirmation"
         assert preflight["ready"] is False
-        assert preflight["error"] == "live_trading_hard_disabled_in_this_release"
+        assert preflight["error"] == "live_requires_explicit_user_confirmation"
         assert adapter_calls == []
         assert db.execute(select(OrderRecord)).scalars().all() == []
     finally:
@@ -647,39 +638,43 @@ def test_live_execution_is_hard_disabled_even_when_server_and_user_flags_are_tru
         engine.dispose()
 
 
-def test_core_control_refuses_live_start_even_when_flags_are_enabled(tmp_path, monkeypatch):
+def test_core_control_accepts_live_start_only_after_fresh_confirmation(tmp_path, monkeypatch):
     from app.core.config import settings
     from app.services.core_service import core_service
+    from app.services.binance_execution import binance_execution_service
 
     engine, db = _session(tmp_path)
     state = db.get(SystemState, 1)
-    state.live_trading_enabled = True
+    state.live_trading_enabled = False
+    state.live_confirmed_by_user = False
     state.account_target = "demo"
     state.environment_mode = "demo"
     state.bot_run_state = "stopped"
     db.add(state)
     db.commit()
     monkeypatch.setattr(settings, "live_trading_enabled", True)
+    monkeypatch.setattr(binance_execution_service, "preflight", lambda *args, **kwargs: {
+        "ok": True, "ready": True, "account_target": "live", "market": "spot",
+        "status": {"connected": True, "execution_ready": True},
+    })
     try:
-        try:
-            core_service.start_bot(db, account_target="live", live_confirm=True)
-            raise AssertionError("Live start unexpectedly accepted")
-        except ValueError as exc:
-            assert str(exc) == "live_trading_hard_disabled_in_this_release"
+        with pytest.raises(ValueError, match="live_requires_fresh_explicit_user_confirmation"):
+            core_service.start_bot(db, account_target="live", live_confirm=False)
         db.refresh(state)
-        assert state.account_target != "live"
+        assert state.account_target == "demo"
         assert state.bot_run_state == "stopped"
 
-        state.account_target = "live"
-        state.environment_mode = "live"
-        state.live_confirmed_by_user = True
-        db.add(state)
-        db.commit()
-        try:
+        started = core_service.start_bot(db, account_target="live", live_confirm=True)
+        db.refresh(state)
+        assert started["ok"] is True
+        assert state.account_target == "live"
+        assert state.environment_mode == "live"
+        assert state.live_trading_enabled is True
+        assert state.live_confirmed_by_user is True
+        assert state.bot_run_state == "starting"
+
+        with pytest.raises(ValueError, match="live_requires_fresh_explicit_user_confirmation"):
             core_service.start_bot(db)
-            raise AssertionError("Persisted Live target unexpectedly accepted")
-        except ValueError as exc:
-            assert str(exc) == "live_trading_hard_disabled_in_this_release"
     finally:
         db.close()
         engine.dispose()
