@@ -727,3 +727,61 @@ def test_futures_position_mode_cache_never_caches_missing_key_or_failed_read(mon
     assert second["error"] == "signed_read_failed"
     assert len(failures) == 2
     assert module._FUTURES_POSITION_MODE_CACHE == {}
+
+
+def test_live_cancel_rechecks_least_privilege_before_exchange_write(monkeypatch):
+    adapter = BinanceLiveAdapter(BinanceConfig(
+        enabled=True, environment="live", market="spot",
+        live_confirmed_by_user=True, live_worker_ready=True,
+    ))
+    monkeypatch.setattr(adapter, "_api_key", lambda: "live-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "live-secret")
+    calls = []
+
+    def fake_request(method, path, signed=False, params=None):
+        calls.append((method, path, signed))
+        if path == "/sapi/v1/account/apiRestrictions":
+            return {
+                "ipRestrict": True, "ipList": ["203.0.113.10"],
+                "enableSpotAndMarginTrading": True, "enableWithdrawals": False,
+                "enableInternalTransfer": False, "permitsUniversalTransfer": False,
+                "enableUniversalTransfer": False,
+            }
+        if path == "/api/v3/order":
+            return {"symbol": "BTCUSDT", "orderId": 123, "status": "CANCELED"}
+        raise AssertionError("Unexpected Live endpoint")
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+    result = adapter.cancel_order("BTCUSDT", order_id=123)
+    assert result["ok"] is True
+    assert result["sent_to_exchange"] is True
+    assert calls == [
+        ("GET", "/sapi/v1/account/apiRestrictions", True),
+        ("DELETE", "/api/v3/order", True),
+    ]
+
+
+def test_live_cancel_fails_closed_when_withdrawal_permission_is_present(monkeypatch):
+    adapter = BinanceLiveAdapter(BinanceConfig(
+        enabled=True, environment="live", market="spot",
+        live_confirmed_by_user=True, live_worker_ready=True,
+    ))
+    monkeypatch.setattr(adapter, "_api_key", lambda: "live-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "live-secret")
+    calls = []
+
+    def fake_request(method, path, signed=False, params=None):
+        calls.append((method, path, signed))
+        return {
+            "ipRestrict": True, "ipList": ["203.0.113.10"],
+            "enableSpotAndMarginTrading": True, "enableWithdrawals": True,
+            "enableInternalTransfer": False, "permitsUniversalTransfer": False,
+        }
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+    result = adapter.cancel_order("BTCUSDT", order_id=123)
+    assert result["ok"] is False
+    assert result["sent_to_exchange"] is False
+    assert result["error"] == "live_api_restrictions_not_verified"
+    assert result["details"] == "live_api_key_has_withdrawal_or_transfer_permissions"
+    assert calls == [("GET", "/sapi/v1/account/apiRestrictions", True)]
