@@ -1064,6 +1064,17 @@ class BinanceTestnetAdapter:
         blocked = self._execution_ready()
         if blocked:
             return blocked
+        if self.config.environment == "live":
+            restrictions = self._request(
+                "GET", "/sapi/v1/account/apiRestrictions", signed=True,
+            )
+            restriction_error = self._validate_live_api_restrictions(restrictions)
+            if restriction_error:
+                return {
+                    "ok": False, "sent_to_exchange": False,
+                    "error": "live_api_restrictions_not_verified",
+                    "details": restriction_error,
+                }
         if order_id is None and not client_order_id:
             return {"ok": False, "sent_to_exchange": False, "error": "order_identifier_required"}
         params: dict[str, Any] = {"symbol": symbol.replace("/", "").upper()}
