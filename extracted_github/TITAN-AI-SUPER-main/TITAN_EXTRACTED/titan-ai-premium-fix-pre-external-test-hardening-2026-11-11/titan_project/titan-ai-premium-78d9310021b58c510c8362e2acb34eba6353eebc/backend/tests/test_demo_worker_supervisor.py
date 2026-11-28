@@ -233,3 +233,54 @@ def test_unexpected_live_worker_exit_revokes_confirmation_and_latches_emergency(
     finally:
         supervisor.stop(timeout=2.0)
         engine.dispose()
+
+
+def test_failed_live_read_only_observer_does_not_latch_emergency_stop(tmp_path, monkeypatch):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'live_observer_failure.db'}",
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+    monkeypatch.setattr(dbmod, "engine", engine)
+    monkeypatch.setattr(dbmod, "SessionLocal", sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, future=True,
+    ))
+    monkeypatch.setattr(dbmod, "init_db", lambda: dbmod.Base.metadata.create_all(bind=engine))
+    dbmod.init_db()
+    db = dbmod.SessionLocal()
+    core_service.ensure_bootstrap(db)
+    state = db.get(SystemState, 1)
+    state.account_target = "live"
+    state.environment_mode = "live"
+    state.market_type = "spot"
+    state.bot_run_state = "starting"
+    state.autonomous_enabled = False
+    state.live_trading_enabled = False
+    state.live_confirmed_by_user = False
+    state.emergency_stop = False
+    db.add(state)
+    db.commit()
+    db.close()
+
+    from app.services import live_analysis_worker
+    monkeypatch.setattr(
+        live_analysis_worker, "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("observer_runtime_failure")),
+    )
+
+    supervisor = DemoWorkerSupervisor()
+    try:
+        started = supervisor.start(account_target="live", market="spot", interval_seconds=30)
+        assert started["ok"] is False
+        db = dbmod.SessionLocal()
+        try:
+            state = db.get(SystemState, 1)
+            assert state.bot_run_state == "stopped"
+            assert state.live_trading_enabled is False
+            assert state.live_confirmed_by_user is False
+            assert state.emergency_stop is False
+        finally:
+            db.close()
+    finally:
+        supervisor.stop(timeout=2.0)
+        engine.dispose()
