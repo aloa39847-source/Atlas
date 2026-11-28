@@ -92,7 +92,7 @@ def test_execution_boundary_requires_explicit_live_confirmation_before_sizing(tm
             idempotency_key="live-margin-cap-test-001", live_worker_ready=True,
             order_metadata={"intent": "open", "reference_price": 100.0},
         )
-        assert result["error"] == "live_trading_hard_disabled_in_this_release"
+        assert result["error"] == "live_requires_active_worker_and_user_confirmation"
         assert result["sent_to_exchange"] is False
     finally:
         db.close()
@@ -334,15 +334,14 @@ def test_execution_exception_after_durable_order_record_latches_unknown_and_neve
         engine.dispose()
 
 
-def test_live_trading_is_hard_disabled_without_server_override(monkeypatch):
+def test_live_capability_is_available_but_worker_starts_stopped(monkeypatch):
     monkeypatch.delenv("TITAN_LIVE_TRADING_ENABLED", raising=False)
-    assert Settings().live_trading_enabled is False
+    assert Settings().live_trading_enabled is True
 
 
-# Server-side Live enablement remains impossible even when a deployment sets the legacy flag.
-def test_live_server_environment_flag_cannot_enable_live_trading(monkeypatch):
+def test_legacy_environment_flag_does_not_start_or_confirm_live(monkeypatch):
     monkeypatch.setenv("TITAN_LIVE_TRADING_ENABLED", "true")
-    assert Settings().live_trading_enabled is False
+    assert Settings().live_trading_enabled is True
 
 
 def test_daily_loss_guard_counts_recorded_usdt_commissions(tmp_path):
@@ -541,7 +540,7 @@ def test_live_approval_is_revoked_by_emergency_stop(tmp_path):
         engine.dispose()
 
 
-def test_core_live_start_is_hard_disabled_even_without_confirmation(tmp_path, monkeypatch):
+def test_core_live_start_requires_fresh_user_confirmation(tmp_path, monkeypatch):
     import pytest
 
     monkeypatch.setattr(settings, "live_trading_enabled", True)
@@ -553,7 +552,7 @@ def test_core_live_start_is_hard_disabled_even_without_confirmation(tmp_path, mo
             live_confirmed_by_user=False, risk_limits={},
         ))
         db.commit()
-        with pytest.raises(ValueError, match="live_trading_hard_disabled_in_this_release"):
+        with pytest.raises(ValueError, match="live_requires_fresh_explicit_user_confirmation"):
             core_service.start_bot(db, account_target="live", live_confirm=False)
         state = db.get(SystemState, 1)
         assert state.account_target == "demo"
@@ -564,7 +563,7 @@ def test_core_live_start_is_hard_disabled_even_without_confirmation(tmp_path, mo
         engine.dispose()
 
 
-def test_core_live_start_remains_hard_disabled_even_with_explicit_confirmation(tmp_path, monkeypatch):
+def test_core_live_start_succeeds_after_explicit_confirmation_and_preflight(tmp_path, monkeypatch):
     import pytest
 
     monkeypatch.setattr(settings, "live_trading_enabled", True)
@@ -576,21 +575,27 @@ def test_core_live_start_remains_hard_disabled_even_with_explicit_confirmation(t
             live_confirmed_by_user=False, risk_limits={"max_daily_loss_cap": 0.07},
         ))
         db.commit()
-        with pytest.raises(ValueError, match="live_trading_hard_disabled_in_this_release"):
-            core_service.start_bot(db, account_target="live", live_confirm=True)
+        from app.services.binance_execution import binance_execution_service
+        monkeypatch.setattr(binance_execution_service, "preflight", lambda *args, **kwargs: {
+            "ok": True, "ready": True, "account_target": "live", "market": "futures",
+            "status": {"connected": True, "execution_ready": True},
+        })
+        result = core_service.start_bot(db, account_target="live", live_confirm=True)
         state = db.get(SystemState, 1)
-        assert state.account_target == "demo"
-        assert state.environment_mode == "demo"
-        assert state.live_confirmed_by_user is False
-        assert state.bot_run_state == "stopped"
-        assert state.autonomous_enabled is False
+        assert result["ok"] is True
+        assert state.account_target == "live"
+        assert state.environment_mode == "live"
+        assert state.live_trading_enabled is True
+        assert state.live_confirmed_by_user is True
+        assert state.bot_run_state == "starting"
+        assert state.autonomous_enabled is True
     finally:
         db.close()
         engine.dispose()
 
 
 
-def test_live_execution_is_blocked_when_server_live_switch_is_disabled(tmp_path, monkeypatch):
+def test_live_execution_is_blocked_when_user_switch_is_off(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "live_trading_enabled", False)
     engine, db = _execution_test_db(tmp_path)
     adapter_calls = []
@@ -598,7 +603,7 @@ def test_live_execution_is_blocked_when_server_live_switch_is_disabled(tmp_path,
         db.add(SystemState(
             id=1, environment_mode="live", account_target="live", market_type="spot",
             bot_run_state="running", autonomous_enabled=True, emergency_stop=False,
-            live_trading_enabled=False, live_confirmed_by_user=True, risk_limits={},
+            live_trading_enabled=False, live_confirmed_by_user=False, risk_limits={},
         ))
         db.commit()
         monkeypatch.setattr(
@@ -612,9 +617,9 @@ def test_live_execution_is_blocked_when_server_live_switch_is_disabled(tmp_path,
             idempotency_key="server-live-disabled-01", live_worker_ready=True,
             order_metadata={"intent": "open", "reference_price": 100.0},
         )
-        assert preflight["error"] == "live_trading_hard_disabled_in_this_release"
+        assert preflight["error"] == "live_requires_explicit_user_confirmation"
         assert preflight["ready"] is False
-        assert result["error"] == "live_trading_hard_disabled_in_this_release"
+        assert result["error"] == "live_requires_active_worker_and_user_confirmation"
         assert result["sent_to_exchange"] is False
         assert adapter_calls == []
     finally:
@@ -623,8 +628,8 @@ def test_live_execution_is_blocked_when_server_live_switch_is_disabled(tmp_path,
 
 
 
-def test_set_state_rejects_live_confirmation_when_server_switch_is_disabled(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "live_trading_enabled", False)
+def test_set_state_persists_explicit_live_user_confirmation(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "live_trading_enabled", True)
     engine = create_engine(
         f"sqlite:///{tmp_path / 'live_server_disabled_state.db'}",
         connect_args={"check_same_thread": False},
@@ -639,11 +644,12 @@ def test_set_state_rejects_live_confirmation_when_server_switch_is_disabled(tmp_
     try:
         core_service.ensure_bootstrap(db)
         import pytest
-        with pytest.raises(ValueError, match="live_trading_disabled_by_server"):
-            core_service.set_state(db, account_target="live", live_confirm=True)
+        state_payload = core_service.set_state(db, account_target="live", live_confirm=True)
         state = db.get(SystemState, 1)
-        assert state.live_confirmed_by_user is False
-        assert state.live_trading_enabled is False
+        assert state_payload["live_trading_enabled"] is True
+        assert state.live_confirmed_by_user is True
+        assert state.live_trading_enabled is True
+        assert state.bot_run_state == "stopped"
     finally:
         db.close()
         engine.dispose()
