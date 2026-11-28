@@ -3113,16 +3113,24 @@ async def position_close_request(request):
         except (TypeError, ValueError, OverflowError):
             return J({"ok": False, "error": "invalid_position_id"}, 400)
         position = db.get(PositionRecord, position_id)
-        if position is None or position.status != "open" or number if False else False:
+        if position is None or position.status != "open":
             return J({"ok": False, "error": "open_position_not_found"}, 404)
+        try:
+            quantity = float(position.quantity or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            quantity = 0.0
+        if not math.isfinite(quantity) or quantity <= 0:
+            return J({"ok": False, "error": "invalid_open_position_quantity"}, 409)
+        state = core_service.get_state(db)
+        target = state.get("account_target")
         if position.shadow is True:
+            if target != "demo" or position.environment_mode != "demo":
+                return J({"ok": False, "error": "shadow_position_does_not_match_selected_demo_account"}, 409)
             close_price = position.mark_price or position.entry_avg_price
             result = shadow_service.close_shadow_position(
                 db, position_id=position.id, close_price=close_price,
             )
             return J(result, 200 if result.get("ok") else 409)
-        state = core_service.get_state(db)
-        target = state.get("account_target")
         market = state.get("market_type")
         if target not in {"testnet", "live"} or position.environment_mode != target or position.market_type != market:
             return J({"ok": False, "error": "position_does_not_match_selected_binance_account"}, 409)
@@ -3146,7 +3154,9 @@ async def position_close_request(request):
             }, 202)
         metadata["manual_close_requested"] = True
         metadata["manual_close_requested_at"] = datetime.now(timezone.utc).isoformat()
-        metadata["manual_close_requested_by"] = getattr(user, "id", None)
+        metadata["manual_close_requested_by"] = (
+            user.get("id") if isinstance(user, dict) else getattr(user, "id", None)
+        )
         position.metadata_json = metadata
         db.add(position)
         db.commit()
