@@ -35,11 +35,11 @@ class Settings:
     secret_key: str = field(default_factory=lambda: os.getenv("TITAN_SECRET_KEY", ""))
     database_url: str = field(default_factory=lambda: os.getenv("TITAN_DATABASE_URL", "sqlite:///" + (_PROJECT_ROOT / "backend" / "data" / "titan.db").as_posix()))
 
-    # Live execution is hard-disabled in this release. Environment variables
-    # cannot enable real-money orders; a future release requires explicit user approval.
+    # Live execution is supported but remains stopped by default. The persisted
+    # SystemState switch and a fresh explicit user confirmation are required to start it.
     default_environment: EnvironmentMode = EnvironmentMode.DEMO
     default_market: MarketType = MarketType.SPOT
-    live_trading_enabled: bool = False
+    live_trading_enabled: bool = True
     allow_demo_to_live_auto: bool = False  # MUST remain False
     allow_withdrawal_permissions: bool = False  # MUST remain False
 
