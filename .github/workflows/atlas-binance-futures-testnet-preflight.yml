@@ -1,4 +1,4 @@
-name: Atlas Binance USD-M Futures Testnet Auth Preflight
+name: Atlas Binance USD-M Futures Demo API Preflight
 
 on:
   workflow_dispatch:
@@ -10,57 +10,127 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: atlas-binance-futures-demo-preflight
+  cancel-in-progress: false
+
 jobs:
-  futures-testnet-preflight:
-    name: Futures Testnet signed account and permissions (no orders)
+  futures-demo-preflight:
+    name: Signed Futures Demo account check from Atlas VPS (no orders)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Validate required secrets are present
+      - name: Validate required secrets
         env:
           BINANCE_FUTURES_TESTNET_API_KEY: ${{ secrets.BINANCE_FUTURES_TESTNET_API_KEY }}
           BINANCE_FUTURES_TESTNET_API_SECRET: ${{ secrets.BINANCE_FUTURES_TESTNET_API_SECRET }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
-          test -n "$BINANCE_FUTURES_TESTNET_API_KEY" || { echo "::error::Missing BINANCE_FUTURES_TESTNET_API_KEY"; exit 1; }
-          test -n "$BINANCE_FUTURES_TESTNET_API_SECRET" || { echo "::error::Missing BINANCE_FUTURES_TESTNET_API_SECRET"; exit 1; }
-          echo "Both Futures Testnet secrets are present (values masked)."
-      - name: Verify signed USD-M Futures Testnet account access
+          set -euo pipefail
+          for name in BINANCE_FUTURES_TESTNET_API_KEY BINANCE_FUTURES_TESTNET_API_SECRET VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS; do
+            test -n "${!name}" || { echo "::error::Missing required secret: $name"; exit 1; }
+          done
+          echo "Futures Demo and VPS connection secrets are present (values masked)."
+
+      - name: Prepare verified SSH and temporary test files
+        shell: bash
         env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           BINANCE_FUTURES_TESTNET_API_KEY: ${{ secrets.BINANCE_FUTURES_TESTNET_API_KEY }}
           BINANCE_FUTURES_TESTNET_API_SECRET: ${{ secrets.BINANCE_FUTURES_TESTNET_API_SECRET }}
         run: |
-          python - <<'PY'
+          set -euo pipefail
+          install -m 700 -d "${RUNNER_TEMP}/atlas-futures-ssh"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-futures-ssh/id_ed25519"
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-futures-ssh/known_hosts"
+          chmod 600 "${RUNNER_TEMP}/atlas-futures-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-futures-ssh/known_hosts"
+          umask 077
+          printf 'BINANCE_FUTURES_TESTNET_API_KEY=%s\nBINANCE_FUTURES_TESTNET_API_SECRET=%s\n' \
+            "${BINANCE_FUTURES_TESTNET_API_KEY}" "${BINANCE_FUTURES_TESTNET_API_SECRET}" > "${RUNNER_TEMP}/atlas-futures-ssh/futures.env"
+          cat > "${RUNNER_TEMP}/atlas-futures-ssh/preflight.py" <<'PY'
           import hashlib, hmac, json, os, sys, time, urllib.parse, urllib.request, urllib.error
-          base = "https://demo-fapi.binance.com"
-          key = os.environ["BINANCE_FUTURES_TESTNET_API_KEY"].strip()
-          secret = os.environ["BINANCE_FUTURES_TESTNET_API_SECRET"].strip().encode()
-          def signed_get(path):
-              params = {"timestamp": int(time.time() * 1000), "recvWindow": 10000}
+
+          BASE = "https://demo-fapi.binance.com"
+          KEY = os.environ["BINANCE_FUTURES_TESTNET_API_KEY"].strip()
+          SECRET = os.environ["BINANCE_FUTURES_TESTNET_API_SECRET"].strip().encode()
+
+          def get(path, params=None):
+              params = dict(params or {})
               query = urllib.parse.urlencode(params)
-              sig = hmac.new(secret, query.encode(), hashlib.sha256).hexdigest()
-              url = f"{base}{path}?{query}&signature={sig}"
-              req = urllib.request.Request(url, headers={"X-MBX-APIKEY": key})
+              url = BASE + path + (("?" + query) if query else "")
+              request = urllib.request.Request(url, headers={"X-MBX-APIKEY": KEY})
               try:
-                  with urllib.request.urlopen(req, timeout=20) as response:
+                  with urllib.request.urlopen(request, timeout=20) as response:
                       return json.loads(response.read().decode())
               except urllib.error.HTTPError as exc:
                   body = exc.read().decode(errors="replace")
-                  print(f"Binance HTTP {exc.code}: {body[:1000]}")
+                  print(f"BINANCE_HTTP_STATUS={exc.code}")
+                  print(f"BINANCE_ERROR_BODY={body[:700]}")
                   raise
-          account = signed_get("/fapi/v3/account")
+
+          # Use Binance server time to avoid false timestamp/signature failures.
+          server = get("/fapi/v1/time")
+          offset = int(server["serverTime"]) - int(time.time() * 1000)
+          params = {"timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
+          query = urllib.parse.urlencode(params)
+          signature = hmac.new(SECRET, query.encode(), hashlib.sha256).hexdigest()
+          account = get("/fapi/v3/account", {**params, "signature": signature})
           if not isinstance(account, dict) or "canTrade" not in account:
-              print("Unexpected account response; cannot verify trading permission.")
-              sys.exit(2)
-          print("SIGNED_ACCOUNT_AUTH=OK")
-          print(f"CAN_TRADE={bool(account['canTrade'])}")
-          mode = signed_get("/fapi/v1/positionSide/dual")
+              raise SystemExit("Unexpected Futures account payload; permission not verified.")
+          print("FUTURES_DEMO_SIGNED_ACCOUNT_AUTH=OK")
+          print(f"FUTURES_DEMO_CAN_TRADE={bool(account['canTrade'])}")
+
+          params2 = {"timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
+          query2 = urllib.parse.urlencode(params2)
+          signature2 = hmac.new(SECRET, query2.encode(), hashlib.sha256).hexdigest()
+          mode = get("/fapi/v1/positionSide/dual", {**params2, "signature": signature2})
           if "dualSidePosition" not in mode:
-              print("Unexpected position-mode response.")
-              sys.exit(3)
-          print(f"HEDGE_MODE={bool(mode['dualSidePosition'])}")
+              raise SystemExit("Unexpected position mode response.")
+          print(f"FUTURES_DEMO_HEDGE_MODE={bool(mode['dualSidePosition'])}")
           if not account["canTrade"]:
-              print("API key authenticated, but Binance reports canTrade=false.")
-              sys.exit(4)
-          print("FUTURES_TESTNET_PREFLIGHT=PASS")
+              raise SystemExit("Key authenticated, but Binance reports canTrade=false.")
+          print("FUTURES_DEMO_PREFLIGHT=PASS")
           print("NO_ORDERS_SUBMITTED=YES")
           PY
+          chmod 600 "${RUNNER_TEMP}/atlas-futures-ssh/futures.env" "${RUNNER_TEMP}/atlas-futures-ssh/preflight.py"
+
+      - name: Run signed Futures Demo preflight on the actual Atlas VPS
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-futures-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-futures-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          SCP=(scp -i "${RUNNER_TEMP}/atlas-futures-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-futures-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          REMOTE_DIR=".cache/atlas-futures-demo-preflight-${GITHUB_RUN_ID}"
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${REMOTE_DIR}'"
+          "${SCP[@]}" "${RUNNER_TEMP}/atlas-futures-ssh/futures.env" "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/futures.env"
+          "${SCP[@]}" "${RUNNER_TEMP}/atlas-futures-ssh/preflight.py" "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/preflight.py"
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${REMOTE_DIR}'" <<'REMOTE'
+          set -euo pipefail
+          REMOTE_DIR="$HOME/$1"
+          cleanup() { rm -rf "$REMOTE_DIR"; }
+          trap cleanup EXIT
+          chmod 600 "$REMOTE_DIR/futures.env" "$REMOTE_DIR/preflight.py"
+          sudo -n docker run --rm --network host \
+            --env-file "$REMOTE_DIR/futures.env" \
+            -v "$REMOTE_DIR/preflight.py:/preflight.py:ro" \
+            python:3.12-slim python /preflight.py
+          REMOTE
+
+      - name: Remove temporary SSH material
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/atlas-futures-ssh"
+
+      - name: Confirm safety boundary
+        if: always()
+        run: |
+          echo "This workflow performs public time lookup and signed read-only account/position-mode checks only."
+          echo "No create-order, cancel-order, transfer, or withdrawal endpoint is called."
+          echo "Live trading remains disabled."
