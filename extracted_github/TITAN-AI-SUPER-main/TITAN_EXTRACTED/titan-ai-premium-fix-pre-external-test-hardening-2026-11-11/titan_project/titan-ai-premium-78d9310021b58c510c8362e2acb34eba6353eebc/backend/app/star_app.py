@@ -131,15 +131,17 @@ async def system_status(request: Request):
             return err
         state_snapshot = core_service.get_state(db)
         binance_status = {"status": "needs_external_service", "configured": False}
-        live_status = {"status": "disabled", "configured": False, "execution_ready": False}
+        live_status = {"status": "stopped", "configured": False, "execution_ready": False}
         try:
             binance_status = _get_binance_adapter(state_snapshot.get("market_type", "spot")).status()
         except Exception:
             pass
         try:
             live_status = _get_binance_live_adapter(state_snapshot.get("market_type", "spot"), db).status()
-            live_status["server_live_enabled"] = False
+            live_status["server_live_enabled"] = True
+            live_status["user_live_enabled"] = bool(state_snapshot.get("live_trading_enabled"))
             live_status["user_live_confirmed"] = bool(state_snapshot.get("live_confirmed_by_user"))
+            live_status["worker_stopped_by_default"] = state_snapshot.get("bot_run_state") == "stopped"
         except Exception:
             pass
         return J({
@@ -155,7 +157,7 @@ async def system_status(request: Request):
                 "ai_providers": provider_status(db),
             },
             "demo_worker": __import__("app.services.demo_worker_supervisor", fromlist=["demo_worker_supervisor"]).demo_worker_supervisor.status(),
-            "data_policy": {"live_market_data": False, "synthetic_labeled_available": True, "binance_public_available": True, "note": "Distinguish public read-only market data, supervised Binance Testnet execution, and Live read-only monitoring; Live order execution is hard-disabled in this release."},
+            "data_policy": {"live_market_data": False, "synthetic_labeled_available": True, "binance_public_available": True, "note": "Distinguish public read-only market data, supervised Binance Testnet execution, and Live execution that requires a fresh explicit user approval and a running supervised worker."},
         })
     finally:
         db.close()
