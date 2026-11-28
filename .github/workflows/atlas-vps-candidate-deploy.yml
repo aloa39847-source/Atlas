@@ -169,7 +169,7 @@ jobs:
             --restart unless-stopped \
             -p "127.0.0.1:$STAGING_PORT:8000" \
             -v "$STAGING_VOLUME:/data" \
-            --env-file "$RUNTIME_ENV_FILE" \\
+            --env-file "$RUNTIME_ENV_FILE" \
             -e TITAN_APP_ENV=production \
             -e TITAN_AUTH_REQUIRED=true \
             -e TITAN_DATA_DIR=/data \
@@ -202,8 +202,8 @@ jobs:
               --restart unless-stopped \
               -p 0.0.0.0:8000:8000 \
               -v "$PRODUCTION_VOLUME:/data" \
-              --env-file "$RUNTIME_ENV_FILE" \\
-              --env-file "$RUNTIME_ENV_FILE" \\
+              --env-file "$RUNTIME_ENV_FILE" \
+              --env-file "$RUNTIME_ENV_FILE" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
