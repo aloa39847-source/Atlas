@@ -315,54 +315,57 @@ def test_futures_open_order_is_blocked_if_exchange_refuses_isolated_margin(monke
     assert "/fapi/v1/order" not in calls
 
 
-def test_live_adapter_hard_blocks_all_exchange_writes_in_this_release(monkeypatch):
+def test_live_adapter_blocks_exchange_writes_until_user_approval_and_worker(monkeypatch):
     from app.integrations.binance_adapter import BinanceConfig, BinanceLiveAdapter
 
     adapter = BinanceLiveAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
+        live_confirmed_by_user=False, live_worker_ready=True,
     ))
     calls = []
+    monkeypatch.setattr(adapter, "_api_key", lambda: "live-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "live-secret")
     monkeypatch.setattr(adapter, "_request", lambda *args, **kwargs: (
         calls.append((args, kwargs)) or {"ok": True}
     ))
 
     result = adapter.place_order(
         "BTCUSDT", "BUY", "MARKET", 0.001,
-        idempotency_key="live-hard-lock-order-0001",
+        idempotency_key="live-approval-required-0001",
     )
     cancel = adapter.cancel_order("BTCUSDT", order_id=123)
-
     assert result["ok"] is False
     assert result["sent_to_exchange"] is False
-    assert result["error"] == "live_trading_hard_disabled_in_this_release"
+    assert result["error"] == "live_requires_explicit_user_confirmation"
     assert cancel["sent_to_exchange"] is False
-    assert cancel["error"] == "live_trading_hard_disabled_in_this_release"
+    assert cancel["error"] == "live_requires_explicit_user_confirmation"
     assert calls == []
 
 
-def test_base_binance_adapter_cannot_bypass_live_release_lock(monkeypatch):
+def test_base_binance_adapter_cannot_bypass_live_approval_gate(monkeypatch):
     from app.integrations.binance_adapter import BinanceConfig, BinanceTestnetAdapter
 
     adapter = BinanceTestnetAdapter(BinanceConfig(
         enabled=True, environment="live", market="futures",
+        live_confirmed_by_user=False, live_worker_ready=True,
     ))
     calls = []
+    monkeypatch.setattr(adapter, "_api_key", lambda: "live-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "live-secret")
     monkeypatch.setattr(adapter, "_request", lambda *args, **kwargs: (
         calls.append((args, kwargs)) or {"ok": True}
     ))
-
     result = adapter.place_order(
         "BTCUSDT", "BUY", "MARKET", 0.001,
-        idempotency_key="base-adapter-live-hard-lock-0001",
+        idempotency_key="base-live-approval-required-0001",
     )
-
     assert result["ok"] is False
     assert result["sent_to_exchange"] is False
-    assert result["error"] == "live_trading_hard_disabled_in_this_release"
+    assert result["error"] == "live_requires_explicit_user_confirmation"
     assert calls == []
 
 
-def test_live_status_never_reports_execution_ready_even_with_all_flags_enabled(monkeypatch):
+def test_live_status_reports_ready_only_after_approval_and_worker(monkeypatch):
     from app.integrations.binance_adapter import BinanceConfig, BinanceLiveAdapter
     from app.core.config import settings
 
@@ -370,9 +373,9 @@ def test_live_status_never_reports_execution_ready_even_with_all_flags_enabled(m
         enabled=True, environment="live", market="spot",
         live_confirmed_by_user=True, live_worker_ready=True,
     ))
-    monkeypatch.setattr(adapter, "_api_key", lambda: "read-only-key")
-    monkeypatch.setattr(adapter, "_api_secret", lambda: "read-only-secret")
-    monkeypatch.setattr(settings, "live_trading_enabled", True)
+    monkeypatch.setattr(adapter, "_api_key", lambda: "live-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "live-secret")
+    monkeypatch.setattr(settings, "live_trading_enabled", False)
     monkeypatch.setattr(adapter, "_validate_live_api_restrictions", lambda payload: None)
 
     def fake_request(method, path, signed=False, params=None):
@@ -380,15 +383,15 @@ def test_live_status_never_reports_execution_ready_even_with_all_flags_enabled(m
             return {"balances": [], "canTrade": True}
         if path == "/sapi/v1/account/apiRestrictions":
             return {"ipRestrict": True, "ipList": ["203.0.113.10"],
+                    "enableSpotAndMarginTrading": True,
                     "enableWithdrawals": False, "enableInternalTransfer": False,
                     "permitsUniversalTransfer": False, "enableUniversalTransfer": False}
         raise AssertionError(f"Unexpected Live request: {path}")
 
     monkeypatch.setattr(adapter, "_request", fake_request)
     result = adapter.status()
-
     assert result["connected"] is True
     assert result["trade_permission"] is True
-    assert result["live_blocked"] is True
-    assert result["live_execution_hard_disabled"] is True
-    assert result["execution_ready"] is False
+    assert result["live_blocked"] is False
+    assert result["live_execution_hard_disabled"] is False
+    assert result["execution_ready"] is True
