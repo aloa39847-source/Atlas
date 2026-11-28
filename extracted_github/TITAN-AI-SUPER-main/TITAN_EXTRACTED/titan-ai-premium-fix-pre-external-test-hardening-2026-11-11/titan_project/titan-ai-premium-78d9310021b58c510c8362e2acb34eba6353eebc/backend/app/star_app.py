@@ -4040,6 +4040,7 @@ routes = [
     Route("/api/master/emergency-reset", master_emergency_reset, methods=["POST"]),
     Route("/api/shadow/order", shadow_order, methods=["POST"]),
     Route("/api/portfolio", portfolio),
+    Route("/api/positions/{position_id:int}/close", position_close_request, methods=["POST"]),
     Route("/api/export/csv", export_csv),
     Route("/api/export/formats", export_formats),
     Route("/api/self-diagnosis", self_diagnosis),
