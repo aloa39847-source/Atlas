@@ -546,7 +546,7 @@ export default function TerminalDashboard() {
     const accepted = window.confirm(
       position.shadow
         ? `تأكيد إغلاق مركز المحاكاة ${position.symbol} بسعر السوق المسجل؟`
-        : `تأكيد طلب إغلاق ${position.symbol} على ${accountLabel}؟ سيُرسل العامل الخاضع للمراقبة أمر إغلاق فقط، ولن يفتح مركزاً جديداً.`
+        : `تأكيد طلب إغلاق ${position.symbol} على ${accountLabel}؟ سيُرسل العامل الخاضع للمراقبة أمر إغلاق للمركز المحدد فقط؛ وقد تستمر إدارة المراكز الأخرى وفق إعدادات التشغيل.`
     )
     if(!accepted) return
     setClosingPositionIds(current => current.includes(position.id) ? current : [...current, position.id])
