@@ -31,7 +31,7 @@ jobs:
         run: |
           python - <<'PY'
           import hashlib, hmac, json, os, sys, time, urllib.parse, urllib.request, urllib.error
-          base = "https://testnet.binancefuture.com"
+          base = "https://demo-fapi.binance.com"
           key = os.environ["BINANCE_FUTURES_TESTNET_API_KEY"].strip()
           secret = os.environ["BINANCE_FUTURES_TESTNET_API_SECRET"].strip().encode()
           def signed_get(path):
