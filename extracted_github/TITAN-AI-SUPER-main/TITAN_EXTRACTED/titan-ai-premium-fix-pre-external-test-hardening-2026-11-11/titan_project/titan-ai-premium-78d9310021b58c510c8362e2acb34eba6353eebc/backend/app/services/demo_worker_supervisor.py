@@ -108,6 +108,8 @@ class TradingWorkerSupervisor:
                                 # A failed Live worker must never retain a reusable
                                 # approval after its execution loop has exited.
                                 state.live_confirmed_by_user = False
+                                if str(getattr(state, "account_target", "demo") or "demo").lower() == "live":
+                                    state.live_trading_enabled = False
                                 if not startup_configuration_failure:
                                     state.emergency_stop = True
                                 state.bot_stop_reason = (
