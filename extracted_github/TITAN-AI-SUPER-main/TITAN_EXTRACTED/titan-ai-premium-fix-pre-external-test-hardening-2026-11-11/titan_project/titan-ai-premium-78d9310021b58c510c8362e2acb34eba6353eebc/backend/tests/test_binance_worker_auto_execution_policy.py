@@ -12,6 +12,7 @@ def _control(target: str, confirmed: bool = False):
         "market_type": "spot",
         "bot_run_state": "starting",
         "emergency_stop": False,
+        "live_trading_enabled": confirmed,
         "live_confirmed_by_user": confirmed,
         "risk_limits": {},
         "trading_paused": False,
@@ -29,16 +30,33 @@ def test_testnet_worker_passes_policy_gate_and_reaches_preflight(monkeypatch):
         binance_trading_worker.run(interval_seconds=60)
 
 
-def test_live_worker_is_hard_disabled_before_any_database_or_exchange_access(monkeypatch):
-    for confirmed in (False, True):
-        monkeypatch.setattr(binance_trading_worker, "_read_control", lambda confirmed=confirmed: _control("live", confirmed))
+def test_live_worker_requires_both_persisted_switch_and_user_confirmation(monkeypatch):
+    for enabled, confirmed in ((False, False), (True, False)):
         monkeypatch.setattr(
-            binance_trading_worker.dbmod,
-            "SessionLocal",
-            lambda: (_ for _ in ()).throw(AssertionError("Live worker must not open a database session")),
+            binance_trading_worker, "_read_control",
+            lambda enabled=enabled, confirmed=confirmed: {
+                **_control("live", confirmed), "live_trading_enabled": enabled,
+            },
         )
-        with pytest.raises(RuntimeError, match="live_trading_hard_disabled_in_this_release"):
+        monkeypatch.setattr(
+            binance_trading_worker.dbmod, "SessionLocal",
+            lambda: (_ for _ in ()).throw(AssertionError("Unapproved Live worker must not open a database session")),
+        )
+        with pytest.raises(RuntimeError, match="live_requires_explicit_user_confirmation"):
             binance_trading_worker.run(interval_seconds=60)
+
+
+def test_confirmed_live_worker_proceeds_to_preflight_without_submitting_orders(monkeypatch):
+    monkeypatch.setattr(
+        binance_trading_worker, "_read_control",
+        lambda: {**_control("live", True), "live_trading_enabled": True},
+    )
+    monkeypatch.setattr(
+        binance_trading_worker.dbmod, "SessionLocal",
+        lambda: (_ for _ in ()).throw(AssertionError("Confirmed Live worker should proceed to preflight")),
+    )
+    with pytest.raises(AssertionError, match="proceed to preflight"):
+        binance_trading_worker.run(interval_seconds=60)
 
 
 
