@@ -596,7 +596,7 @@ export default function TerminalDashboard() {
     try {setDiagnosis(await api.selfDiagnosis())} catch(e){setMessage('فشل التشخيص: '+e.message)} finally {setBusy(false)}
   }
 
-  const balance=portfolio?.snapshot?.equity_estimate ?? portfolio?.snapshot?.balance ?? null
+  const balance=portfolio?.snapshot?.equity_estimate ?? portfolio?.snapshot?.cash_balance ?? portfolio?.snapshot?.balance ?? null
   const positions=portfolio?.positions||[]
   const engineItems=Array.isArray(status?.engines)?status.engines:[]
   const runtimeWiredEngineCount=engineItems.filter(item=>String(item.runtime_check?.status||'').toLowerCase()==='wired').length
