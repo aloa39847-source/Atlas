@@ -53,7 +53,7 @@ def test_external_futures_portfolio_uses_signed_exchange_account_not_shadow_cash
     monkeypatch.setattr(star_app, "db_sess", lambda: db)
     monkeypatch.setattr(star_app, "require_user", lambda request, session: (SimpleNamespace(id=7), None))
     monkeypatch.setattr(star_app.core_service, "get_state", lambda session: {
-        "account_target": "testnet", "market": "futures",
+        "account_target": "testnet", "market_type": "futures",
     })
     account = {
         "canTrade": True,
