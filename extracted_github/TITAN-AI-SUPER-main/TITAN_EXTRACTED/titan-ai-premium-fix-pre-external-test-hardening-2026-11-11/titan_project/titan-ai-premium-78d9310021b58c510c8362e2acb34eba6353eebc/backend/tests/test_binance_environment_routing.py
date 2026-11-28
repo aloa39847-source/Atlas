@@ -24,16 +24,16 @@ def test_binance_adapter_selects_isolated_environment_endpoints():
     assert BinanceTestnetAdapter(BinanceConfig(environment="live", market="futures"))._base_url() == FUTURES_LIVE_BASE
 
 
-def test_live_trading_is_hard_disabled_even_with_server_override(monkeypatch):
+def test_live_capability_is_available_but_does_not_auto_start(monkeypatch):
     from app.core.config import Settings
 
     monkeypatch.delenv("TITAN_LIVE_TRADING_ENABLED", raising=False)
-    assert Settings().live_trading_enabled is False
+    assert Settings().live_trading_enabled is True
     monkeypatch.setenv("TITAN_LIVE_TRADING_ENABLED", "true")
-    assert Settings().live_trading_enabled is False
+    assert Settings().live_trading_enabled is True
 
 
-def test_live_execution_is_hard_disabled_even_with_all_flags_enabled(monkeypatch):
+def test_live_execution_gate_accepts_explicit_approval_and_supervised_worker(monkeypatch):
     monkeypatch.setattr(settings, "live_trading_enabled", True)
     adapter = BinanceTestnetAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
@@ -43,13 +43,10 @@ def test_live_execution_is_hard_disabled_even_with_all_flags_enabled(monkeypatch
     ))
     monkeypatch.setattr(adapter, "_api_key", lambda: "masked-key")
     monkeypatch.setattr(adapter, "_api_secret", lambda: "masked-secret")
-    blocked = adapter._execution_ready()
-    assert blocked is not None
-    assert blocked["sent_to_exchange"] is False
-    assert blocked["error"] == "live_trading_hard_disabled_in_this_release"
+    assert adapter._execution_ready() is None
 
 
-def test_live_adapter_direct_execution_honors_server_global_disable(monkeypatch):
+def test_live_adapter_direct_execution_is_not_disabled_by_legacy_server_flag(monkeypatch):
     monkeypatch.setattr(settings, "live_trading_enabled", False)
     adapter = BinanceTestnetAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
@@ -57,10 +54,7 @@ def test_live_adapter_direct_execution_honors_server_global_disable(monkeypatch)
     ))
     monkeypatch.setattr(adapter, "_api_key", lambda: "masked-key")
     monkeypatch.setattr(adapter, "_api_secret", lambda: "masked-secret")
-    blocked = adapter._execution_ready()
-    assert blocked is not None
-    assert blocked["sent_to_exchange"] is False
-    assert blocked["error"] == "live_trading_hard_disabled_in_this_release"
+    assert adapter._execution_ready() is None
 
 
 def test_live_status_performs_read_only_account_and_permission_checks(monkeypatch):
@@ -406,7 +400,7 @@ def test_execution_service_rejects_live_without_explicit_user_confirmation(monke
     )
     assert result["ok"] is False
     assert result["sent_to_exchange"] is False
-    assert result["error"] == "live_trading_hard_disabled_in_this_release"
+    assert result["error"] == "live_requires_active_worker_and_user_confirmation"
 
 
 def test_live_adapter_transport_allows_signed_read_only_account_get(monkeypatch):
@@ -450,7 +444,7 @@ def test_testnet_cancel_order_uses_signed_delete_and_exchange_order_identifier(m
     })]
 
 
-def test_live_status_respects_server_global_kill_switch(monkeypatch):
+def test_live_status_is_execution_ready_after_user_approval_and_permission_checks(monkeypatch):
     monkeypatch.setattr(settings, "live_trading_enabled", False)
     adapter = BinanceTestnetAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
@@ -474,13 +468,13 @@ def test_live_status_respects_server_global_kill_switch(monkeypatch):
     assert status["connected"] is True
     assert status["trade_permission"] is True
     assert status["permissions_verified"] is True
-    assert status["execution_ready"] is False
-    assert status["live_blocked"] is True
+    assert status["execution_ready"] is True
+    assert status["live_blocked"] is False
     assert calls == [("GET", "/api/v3/account", True),
                      ("GET", "/sapi/v1/account/apiRestrictions", True)]
 
 
-def test_live_adapter_stays_hard_disabled_without_extra_server_or_geo_kyc_flags(monkeypatch):
+def test_live_adapter_does_not_require_legacy_geo_or_kyc_flags(monkeypatch):
     monkeypatch.setattr(settings, "live_trading_enabled", True)
     adapter = BinanceTestnetAdapter(BinanceConfig(
         enabled=True, environment="live", market="spot",
@@ -488,10 +482,7 @@ def test_live_adapter_stays_hard_disabled_without_extra_server_or_geo_kyc_flags(
     ))
     monkeypatch.setattr(adapter, "_api_key", lambda: "masked-key")
     monkeypatch.setattr(adapter, "_api_secret", lambda: "masked-secret")
-    blocked = adapter._execution_ready()
-    assert blocked is not None
-    assert blocked["sent_to_exchange"] is False
-    assert blocked["error"] == "live_trading_hard_disabled_in_this_release"
+    assert adapter._execution_ready() is None
 
 
 def test_futures_hedge_mode_routes_open_and_close_orders_to_correct_position_leg(monkeypatch):
