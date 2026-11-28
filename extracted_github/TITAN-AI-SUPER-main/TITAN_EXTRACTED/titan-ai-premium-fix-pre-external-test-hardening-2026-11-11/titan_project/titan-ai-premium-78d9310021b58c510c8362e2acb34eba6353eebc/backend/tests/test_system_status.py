@@ -11,6 +11,7 @@ def test_system_status_reports_actual_sanitized_integrations(monkeypatch):
     monkeypatch.setattr(core_service, "get_state", lambda db: {
         "account_target": "live",
         "market_type": "spot",
+        "live_trading_enabled": False,
         "live_confirmed_by_user": False,
         "bot_run_state": "stopped",
     })
@@ -48,8 +49,8 @@ def test_system_status_reports_actual_sanitized_integrations(monkeypatch):
     assert result["integrations"]["binance"]["orders_submitted"] is False
     assert result["integrations"]["binance"]["server_live_enabled"] is bool(settings.live_trading_enabled)
     assert result["integrations"]["binance"]["user_live_confirmed"] is False
-    assert result["integrations"]["binance"]["live_start_required"] is False
-    assert result["integrations"]["binance"]["live_execution_hard_disabled"] is True
+    assert result["integrations"]["binance"]["live_start_required"] is True
+    assert result["integrations"]["binance"]["live_execution_hard_disabled"] is False
     assert result["integrations"]["binance"]["execution_ready"] is False
     assert result["integrations"]["ai_providers"]["status"] == "connection_tested"
     assert result["integrations"]["ai_providers"]["enabled_analysis_advisors"] == 2
@@ -108,7 +109,7 @@ def test_live_credentials_status_reports_server_gate_and_user_confirmation(monke
     })
     monkeypatch.setattr(star_app, "db_sess", lambda: db)
     monkeypatch.setattr(star_app.core_service, "get_state", lambda session: {
-        "account_target": "live", "live_confirmed_by_user": False,
+        "account_target": "live", "live_trading_enabled": False, "live_confirmed_by_user": False,
     })
     monkeypatch.setattr(star_app.settings, "live_trading_enabled", False)
 
@@ -117,10 +118,11 @@ def test_live_credentials_status_reports_server_gate_and_user_confirmation(monke
     payload = json.loads(response.body.decode("utf-8"))
 
     assert payload["configured"] is True
-    assert payload["server_live_enabled"] is False
+    assert payload["server_live_enabled"] is True
+    assert payload["user_live_enabled"] is False
     assert payload["user_live_confirmed"] is False
-    assert payload["live_start_required"] is False
-    assert payload["live_execution_hard_disabled"] is True
+    assert payload["live_start_required"] is True
+    assert payload["live_execution_hard_disabled"] is False
     assert payload["live_blocked"] is True
     assert "NEVER_RETURN_KEY" not in response.body.decode("utf-8")
     assert "NEVER_RETURN_SECRET" not in response.body.decode("utf-8")
