@@ -310,9 +310,9 @@ def rotate_binance_credential_encryption_key(new_secret: str) -> dict[str, Any]:
 
         for temp_path, final_path, original_raw in staged:
             os.replace(temp_path, final_path)
+            replaced.append((final_path, original_raw))
             if os.name == "posix":
                 os.chmod(final_path, 0o600)
-            replaced.append((final_path, original_raw))
     except Exception as exc:
         # Restore the exact original encrypted JSON if a filesystem error
         # occurs during the multi-file commit.
