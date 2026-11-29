@@ -324,11 +324,18 @@ class BinanceExecutionService:
                     or not math.isfinite(float(reference_price)) or float(reference_price) <= 0):
                 return {"ok": False, "sent_to_exchange": False, "error": "entry_requires_valid_reference_price"}
             estimated_notional = qty * float(reference_price) * 1.03
-            notional_cap = settings.max_spot_trade_notional if market == "spot" else settings.max_futures_trade_notional
+            notional_cap = (
+                settings.max_spot_trade_notional if market == "spot"
+                else min(settings.max_futures_trade_notional, settings.max_futures_trade_margin * lev)
+            )
             if not math.isfinite(estimated_notional) or estimated_notional > float(notional_cap) + 1e-9:
                 return {"ok": False, "sent_to_exchange": False,
                         "error": "per_trade_notional_cap_exceeded",
-                        "estimated_notional_usdt": estimated_notional, "max_notional_usdt": float(notional_cap)}
+                        "estimated_notional_usdt": estimated_notional,
+                        "max_notional_usdt": float(notional_cap),
+                        "max_initial_margin_usdt": (
+                            None if market == "spot" else float(settings.max_futures_trade_margin)
+                        )}
         try:
             adapter = self.adapter_for(state, live_worker_ready=live_worker_ready)
             preflight = self.preflight(
