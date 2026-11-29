@@ -59,6 +59,7 @@ export default function TerminalDashboard() {
   const [latestDecision,setLatestDecision] = useState(null)
   const [busy,setBusy] = useState(false)
   const [message,setMessage] = useState('')
+  const [closingPositionIds,setClosingPositionIds] = useState([])
   const [orderSide,setOrderSide] = useState('buy')
   const [quantity,setQuantity] = useState('0.001')
   const [orderType,setOrderType] = useState('market')
@@ -536,6 +537,34 @@ export default function TerminalDashboard() {
     } catch(e) {setMessage('فشل الإجراء: '+e.message)} finally {setBusy(false)}
   }
 
+  async function closePosition(position) {
+    if(!position?.can_request_close || position.manual_close_requested) {
+      setMessage('لا يمكن إرسال الإغلاق قبل تطابق المركز مع حساب Binance أو اكتمال طلب إغلاقه الحالي.')
+      return
+    }
+    const accountLabel = position.shadow ? 'Demo Shadow' : selectedTarget === 'live' ? 'Binance Live الحقيقي' : 'Binance Testnet'
+    const accepted = window.confirm(
+      position.shadow
+        ? `تأكيد إغلاق مركز المحاكاة ${position.symbol} بسعر السوق المسجل؟`
+        : `تأكيد طلب إغلاق ${position.symbol} على ${accountLabel}؟ سيُرسل العامل الخاضع للمراقبة أمر إغلاق للمركز المحدد فقط؛ وقد تستمر إدارة المراكز الأخرى وفق إعدادات التشغيل.`
+    )
+    if(!accepted) return
+    setClosingPositionIds(current => current.includes(position.id) ? current : [...current, position.id])
+    setBusy(true);setMessage('')
+    try {
+      const result = await api.positionCloseRequest(position.id)
+      await refreshSystem()
+      setMessage(result?.queued
+        ? 'تم وضع طلب الإغلاق في قائمة العامل المحمي؛ لم يرسل هذا الزر أمراً مباشراً إلى Binance.'
+        : 'تم إغلاق مركز Demo Shadow وتحديث المحفظة.')
+    } catch(e) {
+      setMessage('تعذر طلب إغلاق المركز: '+e.message)
+    } finally {
+      setClosingPositionIds(current => current.filter(id => id !== position.id))
+      setBusy(false)
+    }
+  }
+
   async function submitShadow(e) {
     e.preventDefault()
     if(selectedTarget!=='demo') {
@@ -567,8 +596,13 @@ export default function TerminalDashboard() {
     try {setDiagnosis(await api.selfDiagnosis())} catch(e){setMessage('فشل التشخيص: '+e.message)} finally {setBusy(false)}
   }
 
-  const balance=portfolio?.snapshot?.equity_estimate ?? portfolio?.snapshot?.balance ?? null
+  const balance=portfolio?.snapshot?.equity_estimate ?? portfolio?.snapshot?.cash_balance ?? portfolio?.snapshot?.balance ?? null
   const positions=portfolio?.positions||[]
+  const workerActive=['running','analyzing','executing','waiting_data'].includes(status?.state?.bot_run_state)
+    && status?.state?.account_target===selectedTarget && status?.state?.market_type===market
+  const liveCloseReady=selectedTarget!=='live' || (status?.state?.live_trading_enabled===true && status?.state?.live_confirmed_by_user===true)
+  const canClosePosition=p=>Boolean(p?.can_request_close && (p.shadow || (workerActive && liveCloseReady)))
+  const closePositionLabel=p=>p.manual_close_requested?'قيد الإغلاق':closingPositionIds.includes(p.id)?'جارٍ الطلب':!p.shadow&&!workerActive?'شغّل العامل':!p.shadow&&!liveCloseReady?'أكّد Live':canClosePosition(p)?'إغلاق':'غير متاح'
   const engineItems=Array.isArray(status?.engines)?status.engines:[]
   const runtimeWiredEngineCount=engineItems.filter(item=>String(item.runtime_check?.status||'').toLowerCase()==='wired').length
   const asks=(book?.asks||[]).filter(x=>Array.isArray(x)&&Number.isFinite(Number(x[0]))&&Number.isFinite(Number(x[1]))&&Number(x[0])>0&&Number(x[1])>0).sort((a,b)=>Number(a[0])-Number(b[0]))
@@ -634,11 +668,11 @@ export default function TerminalDashboard() {
       </Panel>
       <Panel title="المحفظة" className="tt-wallet">
         <strong className="tt-balance">{balance===null?'—':fmt(balance)} <small>USDT</small></strong>
-        <span className="tt-muted">الرصيد من سجل TITAN الداخلي · {positions.length} مركز مفتوح</span>
+        <span className="tt-muted">{selectedTarget==='demo'?'الرصيد من سجل TITAN الداخلي':'الرصيد من حساب Binance الموقّع'} · {positions.length} مركز مفتوح</span>
         <button className="tt-secondary" onClick={()=>{refreshSystem();setTab('portfolio')}}>عرض المحفظة</button>
       </Panel>
       <Panel title={`المراكز المفتوحة (${positions.length})`} className="tt-positions">
-        {positions.length?positions.slice(0,5).map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}</span><b>{fmt(p.unrealized_pnl)} USDT</b></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
+        {positions.length?positions.map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}{p.shadow?' · Shadow':p.exchange_verified?' · Binance':' · يحتاج مطابقة'}</span><b>{fmt(p.unrealized_pnl)} USDT</b><button className="tt-secondary tt-position-close" disabled={busy||!canClosePosition(p)||p.manual_close_requested||closingPositionIds.includes(p.id)} onClick={()=>closePosition(p)}>{closePositionLabel(p)}</button></div>):<div className="tt-empty">لا توجد مراكز مسجلة حالياً</div>}
         <button className="tt-secondary" onClick={()=>setTab('portfolio')}>تفاصيل المراكز</button>
       </Panel>
       <Panel title="آخر الصفقات" className="tt-trades">
@@ -691,7 +725,7 @@ export default function TerminalDashboard() {
     </div>}
     {tab==='strategies'&&<div className="tt-feature-grid"><BacktestPanel/><MLResearchPanel/><FuturesOrderbookHistoryPanel/></div>}
     {tab==='risk'&&<div className="tt-feature-grid"><Panel title="حالة الحماية وإدارة المخاطر"><pre>{JSON.stringify({state:status?.state,integrations:status?.integrations},null,2)}</pre><button className="tt-primary" onClick={()=>master('start')} disabled={busy || (selectedTarget==='testnet' && accountHealth?.preflight?.ready!==true) || (['starting','running','analyzing','executing','waiting_data'].includes(status?.state?.bot_run_state) && !(selectedTarget==='live' && status?.state?.live_confirmed_by_user!==true))}> {selectedTarget==='live'?'تأكيد وتشغيل Binance Live الحقيقي':selectedTarget==='testnet'?'بدء تداول Binance Testnet':'تشغيل Demo/Shadow'}</button><button className="tt-secondary" onClick={()=>master('stop')} disabled={busy}>إيقاف المحرك بالكامل</button><button className="tt-danger" onClick={()=>master('emergency')} disabled={busy}>إيقاف الطوارئ</button></Panel><Panel title="التشخيص الذاتي"><button className="tt-primary" onClick={runDiagnosis} disabled={busy}>تشغيل التشخيص</button>{diagnosis&&<pre>{JSON.stringify(diagnosis,null,2)}</pre>}</Panel><RiskSimulationPanel/></div>}
-    {tab==='portfolio'&&<div className="tt-feature-grid"><Panel title="المحفظة الداخلية"><h2>{balance===null?'—':fmt(balance)+' USDT'}</h2><button className="tt-secondary" onClick={refreshSystem}>تحديث</button><pre>{JSON.stringify(portfolio,null,2)}</pre></Panel><PerformancePanel/></div>}
+    {tab==='portfolio'&&<div className="tt-feature-grid"><Panel title={selectedTarget==='demo'?'محفظة Demo Shadow':'محفظة Binance'}><h2>{balance===null?'—':fmt(balance)+' USDT'}</h2><button className="tt-secondary" onClick={refreshSystem}>تحديث</button><div className="tt-ai-line"><span>مزامنة الحساب</span><b>{selectedTarget==='demo'?'سجل Shadow داخلي':portfolio?.account_sync?.ok?'متصل ومزامن':'تعذر التحقق من حساب Binance'}</b></div>{portfolio?.asset_balances?.length>0&&<><h3>أرصدة الأصول</h3>{portfolio.asset_balances.map(item=><div className="tt-ai-line" key={item.asset}><span>{item.asset} · متاح {fmt(item.free)}</span><b>{fmt(item.total)} إجمالي</b></div>)}</>}<h3>المراكز المفتوحة ({positions.length})</h3>{positions.length?positions.map(p=><div className="tt-ai-line" key={p.id}><span>{p.symbol} · {p.side}{p.shadow?' · Shadow':p.exchange_verified?' · Binance':' · يحتاج مطابقة'}</span><b>{fmt(p.unrealized_pnl)} USDT</b><button className="tt-secondary tt-position-close" disabled={busy||!canClosePosition(p)||p.manual_close_requested||closingPositionIds.includes(p.id)} onClick={()=>closePosition(p)}>{closePositionLabel(p)}</button></div>):<div className="tt-empty">لا توجد مراكز مفتوحة</div>}<details><summary>تفاصيل المحفظة والحساب</summary><pre>{JSON.stringify(portfolio,null,2)}</pre></details></Panel><PerformancePanel/></div>}
     {tab==='reports'&&<div className="tt-feature-grid"><PerformancePanel/></div>}
     {tab==='settings'&&<div className="tt-feature-grid"><Panel title="حساب Binance والتداول">
       <label>الحساب المستهدف</label><select value={selectedTarget} onChange={e=>{setSelectedTarget(e.target.value)}} disabled={['starting','running','analyzing','executing','waiting_data'].includes(status?.state?.bot_run_state)}><option value="demo">Demo داخلي (Shadow)</option><option value="testnet">Binance Demo / Testnet (تداول آلي تجريبي)</option><option value="live">Binance Live (تداول حقيقي عند تأكيد التشغيل)</option></select>
