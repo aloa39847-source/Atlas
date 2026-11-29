@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.models.entities import Base, DailyRiskSnapshot, PositionRecord
-from app.services.binance_trading_worker import _daily_loss_exceeded
+from app.services.binance_trading_worker import _daily_loss_exceeded, _record_daily_realized
 
 
 def test_daily_loss_counts_realized_loss_from_partially_closed_open_position():
@@ -93,3 +93,33 @@ def test_prior_day_partial_realized_loss_is_not_charged_to_today():
         session.close()
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+
+def test_daily_realized_pnl_watermark_rolls_over_without_carrying_prior_day_loss(monkeypatch):
+    from datetime import datetime, timezone
+    from app.services import binance_trading_worker
+
+    class FixedClock:
+        @staticmethod
+        def now(tz=None):
+            return datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(binance_trading_worker, "_now", FixedClock.now)
+    position = PositionRecord(
+        environment_mode="testnet",
+        market_type="futures",
+        symbol="BTCUSDT",
+        side="long",
+        quantity=0.01,
+        realized_pnl=-120.0,
+        metadata_json={
+            "daily_realized_pnl_date": "2026-11-28",
+            "daily_realized_pnl": -120.0,
+        },
+    )
+
+    _record_daily_realized(position, -3.5)
+
+    assert position.metadata_json["daily_realized_pnl_date"] == "2026-11-29"
+    assert position.metadata_json["daily_realized_pnl"] == -3.5
