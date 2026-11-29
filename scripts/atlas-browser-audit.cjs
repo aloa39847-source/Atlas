@@ -50,7 +50,7 @@ fs.mkdirSync(outDir, { recursive: true });
 
     let navigation;
     try {
-      navigation = await page.goto(baseURL + '/', { waitUntil: 'networkidle', timeout: 45000 });
+      navigation = await page.goto(baseURL + '/', { waitUntil: 'domcontentloaded', timeout: 45000 });
     } catch (error) {
       results.navigationError = error.message;
     }
