@@ -243,3 +243,103 @@ def delete_live_credentials(market: str | None = None) -> dict[str, Any]:
             path.unlink()
             deleted += 1
     return {"ok": True, "deleted": True, "environment": "live", "files_deleted": deleted}
+
+def rotate_binance_credential_encryption_key(new_secret: str) -> dict[str, Any]:
+    """Re-encrypt all stored Binance credentials under a new strong server key.
+
+    Preflights every file before writing anything. Legacy XOR files can be
+    recovered with the current effective key; Fernet v2 files require their
+    original key. If any credential cannot be decrypted, no file is changed.
+    """
+    new_secret = str(new_secret or "").strip()
+    normalized = new_secret.lower()
+    known_placeholders = (
+        "dev-only-change-locally", "replace_with", "change_me", "changeme",
+        "your_secret", "example_secret", "placeholder",
+    )
+    if len(new_secret) < 32 or any(marker in normalized for marker in known_placeholders):
+        raise RuntimeError("strong_titan_secret_key_required_for_credential_rotation")
+
+    original_secret = settings.secret_key
+    records: list[dict[str, Any]] = []
+
+    # Read and decrypt every stored file first. This is deliberately a
+    # read-only preflight so a missing old v2 key cannot partially rotate data.
+    for environment in ("testnet", "live"):
+        for market in ("spot", "futures"):
+            path = _storage_path(environment, market)
+            if not path.exists():
+                continue
+            try:
+                original_raw = path.read_text(encoding="utf-8")
+                data = json.loads(original_raw)
+            except Exception as exc:
+                raise RuntimeError("credential_key_rotation_preflight_failed") from exc
+            key_token = data.get("api_key_enc", "")
+            secret_token = data.get("api_secret_enc", "")
+            if not key_token and not secret_token:
+                continue
+            if not isinstance(key_token, str) or not isinstance(secret_token, str) or not key_token or not secret_token:
+                raise RuntimeError("credential_key_rotation_preflight_failed")
+            api_key = decrypt_secret(key_token)
+            api_secret = decrypt_secret(secret_token)
+            if not api_key or not api_secret:
+                raise RuntimeError("credential_key_rotation_preflight_failed")
+            records.append({
+                "path": path,
+                "data": data,
+                "original_raw": original_raw,
+                "api_key": api_key,
+                "api_secret": api_secret,
+            })
+
+    staged: list[tuple[Path, Path, str]] = []
+    replaced: list[tuple[Path, str]] = []
+    try:
+        settings.secret_key = new_secret
+        for record in records:
+            updated = dict(record["data"])
+            updated["api_key_enc"] = encrypt_secret(record["api_key"])
+            updated["api_secret_enc"] = encrypt_secret(record["api_secret"])
+            final_path = record["path"]
+            temp_path = final_path.with_name(
+                f".{final_path.name}.{secrets.token_hex(8)}.rotate"
+            )
+            _atomic_write_json(temp_path, updated)
+            staged.append((temp_path, final_path, record["original_raw"]))
+
+        for temp_path, final_path, original_raw in staged:
+            os.replace(temp_path, final_path)
+            if os.name == "posix":
+                os.chmod(final_path, 0o600)
+            replaced.append((final_path, original_raw))
+    except Exception as exc:
+        # Restore the exact original encrypted JSON if a filesystem error
+        # occurs during the multi-file commit.
+        for final_path, original_raw in reversed(replaced):
+            restore_path = final_path.with_name(
+                f".{final_path.name}.{secrets.token_hex(8)}.restore"
+            )
+            try:
+                fd = os.open(str(restore_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(original_raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(restore_path, final_path)
+                if os.name == "posix":
+                    os.chmod(final_path, 0o600)
+            except OSError:
+                try:
+                    restore_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for temp_path, _, _ in staged:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        settings.secret_key = original_secret
+        raise RuntimeError("credential_key_rotation_write_failed") from exc
+
+    return {"ok": True, "files_migrated": len(records)}
