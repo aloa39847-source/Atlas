@@ -1,0 +1,128 @@
+name: Atlas VPS Browser Audit
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/atlas-vps-browser-audit.yml'
+      - 'scripts/atlas-browser-audit.cjs'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Atlas VPS Verified Production Deploy"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-vps-browser-audit
+  cancel-in-progress: false
+
+jobs:
+  validate-audit-code:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout pull request code
+        uses: actions/checkout@v4
+      - name: Validate JavaScript syntax
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check scripts/atlas-browser-audit.cjs
+
+  browser-audit:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout audit code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Configure verified SSH access
+        shell: bash
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "${VPS_SSH_KEY}"
+          test -n "${VPS_KNOWN_HOSTS}"
+          install -m 700 -d "${RUNNER_TEMP}/atlas-ssh"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+          chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+
+      - name: Prepare remote audit directory
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          test -n "${VPS_HOST}"
+          test -n "${VPS_USER}"
+          echo "REMOTE_DIR=/tmp/atlas-browser-audit-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '/tmp/atlas-browser-audit-${GITHUB_RUN_ID}/results'"
+
+      - name: Copy audit script to VPS
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SCP=(scp -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SCP[@]}" scripts/atlas-browser-audit.cjs "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/audit.cjs"
+
+      - name: Run Chromium audit on the VPS in an isolated container
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "sudo -n docker run --rm --network host -v '${REMOTE_DIR}:/work' -w /work mcr.microsoft.com/playwright:v1.56.1-noble bash -lc 'npm install --no-save playwright@1.56.1 && node audit.cjs'"
+
+      - name: Retrieve browser report and screenshots
+        if: always()
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p atlas-browser-audit
+          SCP=(scp -r -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SCP[@]}" "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/results/." atlas-browser-audit/ || true
+
+      - name: Upload audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-browser-audit-${{ github.run_id }}
+          path: atlas-browser-audit/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clean up remote audit files
+        if: always()
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "rm -rf '${REMOTE_DIR}'" || true
+          rm -rf "${RUNNER_TEMP}/atlas-ssh"
