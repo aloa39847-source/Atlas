@@ -200,7 +200,15 @@ def _daily_loss_exceeded(db, target: str, market: str, equity: float, risk_limit
         PositionRecord.status == "closed",
         PositionRecord.updated_at >= cutoff,
     )).scalars().all()
-    realized = sum(min(0.0, float(row.realized_pnl or 0.0)) for row in rows)
+    realized = 0.0
+    for row in rows:
+        try:
+            pnl = float(row.realized_pnl or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            return True
+        if not math.isfinite(pnl):
+            return True
+        realized += min(0.0, pnl)
     fee_orders = db.execute(select(OrderRecord).where(
         OrderRecord.environment_mode == target,
         OrderRecord.market_type == market,
@@ -231,7 +239,18 @@ def _daily_loss_exceeded(db, target: str, market: str, equity: float, risk_limit
         PositionRecord.shadow.is_(False),
         PositionRecord.status == "open",
     )).scalars().all()
-    realized += sum(min(0.0, float(row.unrealized_pnl or 0.0)) for row in open_positions)
+    for row in open_positions:
+        # A still-open position may already contain realized P&L from partial
+        # closes. Include it alongside remaining unrealized P&L; otherwise a
+        # sequence of partial exits can evade the daily loss ceiling.
+        try:
+            partial_realized = float(row.realized_pnl or 0.0)
+            unrealized = float(row.unrealized_pnl or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            return True
+        if not math.isfinite(partial_realized) or not math.isfinite(unrealized):
+            return True
+        realized += min(0.0, partial_realized) + min(0.0, unrealized)
     return abs(realized) + fees_total >= cap
 
 
@@ -397,8 +416,28 @@ def _effective_futures_leverage_cap(risk_limits: dict | None) -> float:
     return min(configured_cap, system_cap)
 
 
+def _required_futures_leverage_for_minimum_notional(
+    minimum_notional: float, margin_cap: float, leverage_cap: float,
+) -> int | None:
+    """Return the lowest permitted leverage that can fund exchange minimum notional."""
+    try:
+        minimum_notional = float(minimum_notional)
+        margin_cap = float(margin_cap)
+        leverage_cap = float(leverage_cap)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(value) for value in (minimum_notional, margin_cap, leverage_cap)):
+        return None
+    if minimum_notional <= 0:
+        return 1
+    if margin_cap <= 0 or leverage_cap < 1:
+        return None
+    required = max(1, math.ceil((minimum_notional / margin_cap) - 1e-12))
+    return required if required <= math.floor(leverage_cap) else None
+
+
 def _open_signal(
-    db, adapter, item: dict, target: str, market: str,
+    db, adapter, item: dict, target: str, market:
     available: float, equity: float, risk_limits: dict,
     current_exposure: float, open_count: int,
 ) -> None:
@@ -439,11 +478,21 @@ def _open_signal(
     risk_cash = equity * _RISK_PER_TRADE
     quantity_by_risk = risk_cash / gap
     leverage_cap = _effective_futures_leverage_cap(risk_limits) if market == "futures" else 1.0
-    # Use the leverage estimated by the strategy engine; if it supplies no
-    # estimate, default to 1x rather than silently assuming a higher leverage.
+    filters = adapter._symbol_filters(symbol)
+    min_notional = float(filters.get("minNotional") or 0)
+    # Preserve the strategy estimate, raising leverage only as much as needed
+    # to meet Binance Futures Demo's 50 USDT market minimum within the $30
+    # initial-margin budget and the configured hard leverage ceiling.
     leverage = 1.0 if market == "spot" else max(
-        1, min(math.floor(leverage_cap), int(float(item.get("leverage") or 1)))
+        1, min(math.floor(leverage_cap), int(math.ceil(float(item.get("leverage") or 1))))
     )
+    if market == "futures":
+        required_leverage = _required_futures_leverage_for_minimum_notional(
+            min_notional, settings.max_futures_trade_margin, leverage_cap,
+        )
+        if required_leverage is None:
+            return
+        leverage = max(leverage, required_leverage)
     # Hard initial-margin budget applies to every Futures environment.
     futures_margin_cap = settings.max_futures_trade_margin if market == "futures" else None
     notional_cap = _entry_notional_cap(target, market, leverage, remaining_exposure)
@@ -451,10 +500,8 @@ def _open_signal(
     if futures_margin_cap is not None:
         budget = min(budget, futures_margin_cap * leverage)
     quantity = min(quantity_by_risk, budget / entry)
-    filters = adapter._symbol_filters(symbol)
     quantity = _floor_step(quantity, float(filters.get("marketStepSize") or filters.get("stepSize") or 0))
     notional = quantity * entry
-    min_notional = float(filters.get("minNotional") or 0)
     if (quantity <= 0 or not math.isfinite(notional)
             or notional > notional_cap + 1e-8
             or (min_notional > 0 and notional + 1e-8 < min_notional)):
