@@ -39,8 +39,8 @@ jobs:
           test -n "${VPS_SSH_KEY}"
           test -n "${VPS_KNOWN_HOSTS}"
           install -m 700 -d "${RUNNER_TEMP}/atlas-ssh"
-          printf '%s\\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
-          printf '%s\\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
           chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
 
       - name: Prepare remote audit directory
