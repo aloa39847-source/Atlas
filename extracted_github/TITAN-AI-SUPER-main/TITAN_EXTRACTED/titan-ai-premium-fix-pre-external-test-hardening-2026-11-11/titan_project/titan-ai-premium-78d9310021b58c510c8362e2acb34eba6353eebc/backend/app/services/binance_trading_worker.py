@@ -299,7 +299,10 @@ def _daily_loss_exceeded(db, target: str, market: str, equity: float, risk_limit
                 # Daily limits are denominated in USDT; unknown units fail closed.
                 return True
             fees_total += fee
-    return abs(realized) + fees_total >= cap
+    # Futures totalMarginBalance is marked to market. Use its drawdown as an
+    # independent guard so stale local position P&L cannot hide account losses.
+    account_drawdown = max(0.0, baseline_equity - equity) if market == "futures" else 0.0
+    return max(abs(realized) + fees_total, account_drawdown) >= cap
 
 
 def _position_for(db, target: str, market: str, symbol: str):
