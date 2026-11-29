@@ -108,10 +108,26 @@ jobs:
           # Keep the existing encryption key stable across container replacement.
           # Never print it or send it back to GitHub; pass it only through a mode-600
           # temporary env file on the VPS.
-          SECRET_ENV="$(d inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$PRIMARY" | grep '^TITAN_SECRET_KEY=' || true)"
-          SECRET_VALUE="${SECRET_ENV#TITAN_SECRET_KEY=}"
+          # Keep one durable encryption key on the VPS across every deployment.
+          # Reuse the key from the running primary or the durable env file. If
+          # neither exists, bootstrap a new key ONLY after proving that no
+          # encrypted Binance credential files exist.
+          PERSISTENT_ENV_FILE="$HOME/.config/atlas/production.env"
+          install -d -m 700 "$(dirname "$PERSISTENT_ENV_FILE")"
+          FILE_SECRET_ENV=""
+          if [ -f "$PERSISTENT_ENV_FILE" ]; then
+            FILE_SECRET_ENV="$(grep '^TITAN_SECRET_KEY=' "$PERSISTENT_ENV_FILE" || true)"
+          fi
+          PRIMARY_SECRET_ENV="$(d inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$PRIMARY" | grep '^TITAN_SECRET_KEY=' || true)"
+          if [ -n "$FILE_SECRET_ENV" ] && [ -n "$PRIMARY_SECRET_ENV" ] && [ "$FILE_SECRET_ENV" != "$PRIMARY_SECRET_ENV" ]; then
+            echo "Persistent and running Atlas encryption keys differ; refusing deployment." >&2
+            exit 1
+          fi
+          SECRET_ENV="$FILE_SECRET_ENV"
+          if [ -z "$SECRET_ENV" ]; then SECRET_ENV="$PRIMARY_SECRET_ENV"; fi
+          SECRET_VALUE="\${SECRET_ENV#TITAN_SECRET_KEY=}"
           SECRET_LOWER="$(printf '%s' "$SECRET_VALUE" | tr '[:upper:]' '[:lower:]')"
-          if [ -z "$SECRET_ENV" ] || [ "${#SECRET_VALUE}" -lt 32 ] \
+          if [ -z "$SECRET_ENV" ] || [ "\${#SECRET_VALUE}" -lt 32 ] \
             || [[ "$SECRET_LOWER" == *dev-only-change-locally* ]] \
             || [[ "$SECRET_LOWER" == *replace_with* ]] \
             || [[ "$SECRET_LOWER" == *change_me* ]] \
@@ -119,10 +135,31 @@ jobs:
             || [[ "$SECRET_LOWER" == *your_secret* ]] \
             || [[ "$SECRET_LOWER" == *example_secret* ]] \
             || [[ "$SECRET_LOWER" == *placeholder* ]]; then
-            echo "TITAN_SECRET_KEY is missing or weak in the current primary; refusing deployment to protect encrypted credentials." >&2
-            exit 1
+            # Existing files must be decryptable with the running primary key.
+            # If any file exists but is unreadable, fail closed; never rotate it.
+            d exec -i "$PRIMARY" python - <<'PY'
+          from app.services.credentials import _storage_path, load_binance_credentials
+          found = []
+          for environment in ("testnet", "live"):
+              for market in ("spot", "futures"):
+                  path = _storage_path(environment, market)
+                  if path.exists():
+                      found.append(str(path))
+                      result = load_binance_credentials(environment, market)
+                      if result.get("configured") is not True:
+                          raise SystemExit("existing_binance_credentials_not_decryptable")
+          if found:
+              raise SystemExit("existing_binance_credentials_require_original_secret_key")
+          print("NO_EXISTING_BINANCE_CREDENTIAL_FILES")
+          PY
+            SECRET_VALUE="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+            SECRET_ENV="TITAN_SECRET_KEY=$SECRET_VALUE"
           fi
           umask 077
+          ENV_TMP="$PERSISTENT_ENV_FILE.tmp.$$"
+          printf '%s\n' "$SECRET_ENV" > "$ENV_TMP"
+          chmod 600 "$ENV_TMP"
+          mv -f "$ENV_TMP" "$PERSISTENT_ENV_FILE"
           printf '%s\n' "$SECRET_ENV" > "$RUNTIME_ENV_FILE"
           chmod 600 "$RUNTIME_ENV_FILE"
 
@@ -203,7 +240,6 @@ jobs:
               -p 0.0.0.0:8000:8000 \
               -v "$PRODUCTION_VOLUME:/data" \
               --env-file "$RUNTIME_ENV_FILE" \
-              --env-file "$RUNTIME_ENV_FILE" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
@@ -224,6 +260,7 @@ jobs:
               --restart unless-stopped \
               -p 0.0.0.0:8000:8000 \
               -v "$PRODUCTION_VOLUME:/data" \
+              --env-file "$RUNTIME_ENV_FILE" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
               -e TITAN_DATA_DIR=/data \
