@@ -52,6 +52,17 @@ _FUTURES_POSITION_MODE_LOCK = threading.Lock()
 _FUTURES_POSITION_MODE_CACHE: dict[tuple[str, str], tuple[bool, float]] = {}
 _FUTURES_POSITION_MODE_TTL_SECONDS = 60
 
+# Signed Binance requests use exchange time rather than assuming the VPS clock
+# is perfectly synchronized. The offset is public, endpoint-scoped and short-lived.
+_SERVER_TIME_OFFSET_LOCK = threading.Lock()
+_SERVER_TIME_OFFSET_CACHE: dict[str, tuple[int, float]] = {}
+_SERVER_TIME_OFFSET_TTL_SECONDS = 60.0
+
+# Binance Futures Demo rejects MARKET orders below 50 USDT even when the
+# published symbol filter reports a lower notional. Keep sizing and order/test
+# permission checks aligned with the actual Demo endpoint response.
+_FUTURES_TESTNET_MIN_NOTIONAL_USDT = 50.0
+
 
 def _rate_limit_remaining() -> float:
     with _RATE_LIMIT_LOCK:
@@ -145,7 +156,61 @@ class BinanceTestnetAdapter:
     def _api_secret(self) -> str | None:
         return _resolve_secret(self.config.api_secret_ref)
 
-    def _request(self, method: str, path: str, signed: bool = False, params: dict | None = None) -> dict:
+    def _invalidate_server_time_offset(self, base: str) -> None:
+        with _SERVER_TIME_OFFSET_LOCK:
+            _SERVER_TIME_OFFSET_CACHE.pop(base, None)
+
+    def _server_time_offset_ms(self, base: str) -> int:
+        now = time.monotonic()
+        with _SERVER_TIME_OFFSET_LOCK:
+            cached = _SERVER_TIME_OFFSET_CACHE.get(base)
+            if cached is not None:
+                offset_ms, expires_at = cached
+                if now < expires_at:
+                    return offset_ms
+                _SERVER_TIME_OFFSET_CACHE.pop(base, None)
+
+        time_path = "/fapi/v1/time" if self.config.market == "futures" else "/api/v3/time"
+        request = urllib.request.Request(
+            base + time_path,
+            headers={"User-Agent": "TITAN-AI-PREMIUM/1.0"},
+            method="GET",
+        )
+        before_ms = int(time.time() * 1000)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            if getattr(exc, "code", None) in {418, 429}:
+                retry_after = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
+                _record_rate_limit(retry_after)
+            raise RuntimeError("binance_server_time_endpoint_unavailable") from exc
+        except Exception as exc:
+            raise RuntimeError("binance_server_time_endpoint_unavailable") from exc
+        after_ms = int(time.time() * 1000)
+
+        raw_server_time = payload.get("serverTime") if isinstance(payload, dict) else None
+        if isinstance(raw_server_time, bool):
+            raise RuntimeError("binance_server_time_response_invalid")
+        try:
+            server_time_ms = int(raw_server_time)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError("binance_server_time_response_invalid") from exc
+        if server_time_ms <= 0:
+            raise RuntimeError("binance_server_time_response_invalid")
+
+        # Midpoint compensation avoids treating request latency as clock skew.
+        offset_ms = server_time_ms - ((before_ms + after_ms) // 2)
+        with _SERVER_TIME_OFFSET_LOCK:
+            _SERVER_TIME_OFFSET_CACHE[base] = (
+                offset_ms, time.monotonic() + _SERVER_TIME_OFFSET_TTL_SECONDS,
+            )
+        return offset_ms
+
+    def _request(
+        self, method: str, path: str, signed: bool = False,
+        params: dict | None = None, *, _time_sync_retry: bool = False,
+    ) -> dict:
         base = self._base_url()
         allowed = LIVE_BASES if self.config.environment == "live" else TESTNET_BASES
         if base not in allowed:
@@ -156,7 +221,8 @@ class BinanceTestnetAdapter:
                     "retry_after_seconds": round(remaining, 3),
                     "note": "No request sent; waiting for Binance Retry-After cooldown."}
         url = base + path
-        params = dict(params or {})
+        original_params = dict(params or {})
+        params = dict(original_params)
         headers = {"User-Agent": "TITAN-AI-PREMIUM/1.0"}
         key = self._api_key()
         secret = self._api_secret()
@@ -165,8 +231,13 @@ class BinanceTestnetAdapter:
         if signed:
             if not secret:
                 raise RuntimeError("missing_api_secret_for_signed_request")
-            params["timestamp"] = int(time.time() * 1000)
-            params.setdefault("recvWindow", 5000)
+            try:
+                offset_ms = self._server_time_offset_ms(base)
+            except Exception as exc:
+                return {"error": "binance_server_time_sync_failed",
+                        "detail": type(exc).__name__}
+            params["timestamp"] = int(time.time() * 1000) + offset_ms
+            params.setdefault("recvWindow", 10000)
             params["signature"] = _sign(params, secret)
         if method.upper() == "GET":
             if params:
@@ -195,6 +266,17 @@ class BinanceTestnetAdapter:
                 return {"error": "binance_rate_limit_exceeded", "status": status,
                         "retry_after_seconds": round(delay, 3), "body": err_body[:1000],
                         "note": "Requests paused; automatic retry is disabled to avoid IP ban escalation."}
+            if signed and status == 400 and not _time_sync_retry:
+                try:
+                    error_code = json.loads(err_body).get("code")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    error_code = None
+                if error_code == -1021:
+                    self._invalidate_server_time_offset(base)
+                    return self._request(
+                        method, path, signed=True, params=original_params,
+                        _time_sync_retry=True,
+                    )
             return {"error": "http_error", "status": status, "body": err_body[:1000]}
         except Exception as e:
             return {"error": str(e)}
@@ -406,6 +488,8 @@ class BinanceTestnetAdapter:
             if not math.isfinite(step) or step <= 0 or not math.isfinite(minimum) or minimum <= 0:
                 raise RuntimeError("market_quantity_filters_unavailable")
             minimum_notional = float(filters.get("minNotional") or 0)
+            if self.config.market == "futures":
+                minimum_notional = max(minimum_notional, _FUTURES_TESTNET_MIN_NOTIONAL_USDT)
             required_quantity = max(minimum, minimum_notional / reference if minimum_notional > 0 else minimum)
             quantity = math.ceil((required_quantity / step) - 1e-12) * step
             if not math.isfinite(quantity) or quantity <= 0 or (maximum > 0 and quantity > maximum):
@@ -585,6 +669,11 @@ class BinanceTestnetAdapter:
         result["stepSize"] = market_step or lot_step
         result["lotStepSize"] = lot_step
         result["marketStepSize"] = market_step or lot_step
+        if self.config.environment == "testnet" and self.config.market == "futures":
+            result["minNotional"] = max(
+                float(result.get("minNotional") or 0.0),
+                _FUTURES_TESTNET_MIN_NOTIONAL_USDT,
+            )
         if not result.get("tickSize") and not result.get("stepSize"):
             raise RuntimeError("required_exchange_filters_missing")
         return result
