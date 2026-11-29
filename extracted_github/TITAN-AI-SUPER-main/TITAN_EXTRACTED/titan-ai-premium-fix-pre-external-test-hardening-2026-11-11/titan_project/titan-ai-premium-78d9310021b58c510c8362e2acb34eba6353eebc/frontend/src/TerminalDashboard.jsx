@@ -117,7 +117,7 @@ export default function TerminalDashboard() {
       setCandles((k||[]).filter(x=>Number(x[6]) < Date.now()).map(x=>({time:x[0],open:Number(x[1]),high:Number(x[2]),low:Number(x[3]),close:Number(x[4]),volume:Number(x[5])})))
       setBook(d)
       setTrades(tr||[])
-      setMarketDataSource('REST snapshot')
+      setMarketDataSource(isTestnet ? 'Binance Testnet REST snapshot' : 'Binance REST snapshot')
       setLastMarketUpdate(new Date().toISOString())
     } catch (e) {
       // Keep the last verified snapshot visible during a temporary REST outage.
@@ -253,7 +253,7 @@ export default function TerminalDashboard() {
         if(!event) return
         lastMessageAt=Date.now()
         setLastMarketUpdate(new Date(lastMessageAt).toISOString())
-        setMarketDataSource('Binance WebSocket')
+        setMarketDataSource(selectedTarget === 'testnet' ? 'Binance Testnet WebSocket' : 'Binance WebSocket')
         if(event.type==='ticker') {
           setTicker(previous=>({...previous,
             lastPrice:event.lastPrice,
