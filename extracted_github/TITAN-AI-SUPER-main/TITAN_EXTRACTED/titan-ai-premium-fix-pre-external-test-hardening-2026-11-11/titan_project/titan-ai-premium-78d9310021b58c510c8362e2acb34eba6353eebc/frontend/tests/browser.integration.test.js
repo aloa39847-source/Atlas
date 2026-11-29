@@ -290,9 +290,9 @@ test('Vite live terminal supports market streams, navigation, actions and Androi
     assert.equal(mockEmergencyStop, false, 'successful verified reset should clear the emergency flag')
     assert.equal(masterStarts, 1, 'emergency reset must never start the trading worker')
     await page.locator('.tt-feature-grid select').nth(1).selectOption('futures')
-    await page.waitForFunction(() => window.__lastWsUrl?.startsWith('wss://fstream.binance.com/'))
+    await page.waitForFunction(() => window.__lastWsUrl?.startsWith('wss://demo-fstream.binance.com/'))
     await page.locator('.tt-feature-grid select').nth(1).selectOption('spot')
-    await page.waitForFunction(() => window.__lastWsUrl?.startsWith('wss://stream.binance.com:9443/'))
+    await page.waitForFunction(() => window.__lastWsUrl?.startsWith('wss://stream.testnet.binance.vision/'))
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.locator('.tt-nav').getByRole('button', { name: /الرئيسية/ }).click()
