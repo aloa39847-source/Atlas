@@ -80,12 +80,44 @@ jobs:
           PRODUCTION_VOLUME="titan-ai-candidate-auto-data"
           STAGING_PORT="18002"
           RUNTIME_ENV_FILE="/tmp/atlas-runtime-$SHA.env"
+          MIGRATION_OLD_ENV_FILE="/tmp/atlas-old-runtime-$SHA.env"
+          PERSISTENT_ENV_FILE="/etc/atlas/atlas.env"
           d() { sudo -n docker "$@"; }
+
+          run_primary() {
+            IMAGE_TO_RUN="$1"
+            COMMIT_TO_RUN="$2"
+            d run -d --name "$PRIMARY" \
+              --label com.atlas.managed-by=github-actions \
+              --label "com.atlas.commit=$COMMIT_TO_RUN" \
+              --restart unless-stopped \
+              -p 0.0.0.0:8000:8000 \
+              -v "$PRODUCTION_VOLUME:/data" \
+              --env-file "$RUNTIME_ENV_FILE" \
+              -e TITAN_APP_ENV=production \
+              -e TITAN_AUTH_REQUIRED=true \
+              -e TITAN_DATA_DIR=/data \
+              -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
+              "$IMAGE_TO_RUN" >/dev/null
+          }
+
+          healthy() {
+            PORT="$1"
+            for attempt in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:$PORT/api/health" | grep -q '"ok":true' \
+                && curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then
+                AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/auth/status" || true)"
+                if [ "$AUTH_CODE" = "200" ]; then return 0; fi
+              fi
+              sleep 2
+            done
+            return 1
+          }
 
           cleanup() {
             d rm -f "$STAGING" >/dev/null 2>&1 || true
             d volume rm "$STAGING_VOLUME" >/dev/null 2>&1 || true
-            rm -f "$RUNTIME_ENV_FILE" "$TAR"
+            rm -f "$RUNTIME_ENV_FILE" "$MIGRATION_OLD_ENV_FILE" "$TAR"
           }
           trap cleanup EXIT
 
@@ -105,12 +137,14 @@ jobs:
           test -n "$OLD_IMAGE"
           d image inspect "$OLD_IMAGE" >/dev/null
 
-          # Keep the existing encryption key stable across container replacement.
-          # Never print it or send it back to GitHub; pass it only through a mode-600
-          # temporary env file on the VPS.
+          # Persist the encryption key on the VPS with owner-only permissions.
+          # If no strong key exists, rotate legacy credentials in place only after
+          # a complete read-only decryption preflight. The key never reaches GitHub logs.
+          sudo install -d -m 700 /etc/atlas
           SECRET_ENV="$(d inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$PRIMARY" | grep '^TITAN_SECRET_KEY=' || true)"
           SECRET_VALUE="${SECRET_ENV#TITAN_SECRET_KEY=}"
           SECRET_LOWER="$(printf '%s' "$SECRET_VALUE" | tr '[:upper:]' '[:lower:]')"
+          KEY_IS_STRONG=true
           if [ -z "$SECRET_ENV" ] || [ "${#SECRET_VALUE}" -lt 32 ] \
             || [[ "$SECRET_LOWER" == *dev-only-change-locally* ]] \
             || [[ "$SECRET_LOWER" == *replace_with* ]] \
@@ -119,12 +153,82 @@ jobs:
             || [[ "$SECRET_LOWER" == *your_secret* ]] \
             || [[ "$SECRET_LOWER" == *example_secret* ]] \
             || [[ "$SECRET_LOWER" == *placeholder* ]]; then
-            echo "TITAN_SECRET_KEY is missing or weak in the current primary; refusing deployment to protect encrypted credentials." >&2
-            exit 1
+            KEY_IS_STRONG=false
           fi
-          umask 077
-          printf '%s\n' "$SECRET_ENV" > "$RUNTIME_ENV_FILE"
-          chmod 600 "$RUNTIME_ENV_FILE"
+
+          if [ -f "$PERSISTENT_ENV_FILE" ]; then
+            STORED_SECRET_ENV="$(grep '^TITAN_SECRET_KEY=' "$PERSISTENT_ENV_FILE" || true)"
+            STORED_SECRET_VALUE="${STORED_SECRET_ENV#TITAN_SECRET_KEY=}"
+            STORED_SECRET_LOWER="$(printf '%s' "$STORED_SECRET_VALUE" | tr '[:upper:]' '[:lower:]')"
+            if [ -z "$STORED_SECRET_ENV" ] || [ "${#STORED_SECRET_VALUE}" -lt 32 ] \
+              || [[ "$STORED_SECRET_LOWER" == *dev-only-change-locally* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *replace_with* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *change_me* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *changeme* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *your_secret* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *example_secret* ]] \
+              || [[ "$STORED_SECRET_LOWER" == *placeholder* ]]; then
+              echo "Persistent Atlas encryption key file is missing or weak; refusing deployment." >&2
+              exit 1
+            fi
+            if [ "$KEY_IS_STRONG" = true ] && [ "$SECRET_ENV" != "$STORED_SECRET_ENV" ]; then
+              echo "Persistent and running-container encryption keys differ; refusing deployment." >&2
+              exit 1
+            fi
+            if [ "$KEY_IS_STRONG" != true ]; then
+              echo "Persistent encryption key exists but is not loaded by the running primary; refusing deployment." >&2
+              exit 1
+            fi
+          elif [ "$KEY_IS_STRONG" = true ]; then
+            umask 077
+            printf '%s\n' "$SECRET_ENV" > "$PERSISTENT_ENV_FILE"
+            chmod 600 "$PERSISTENT_ENV_FILE"
+          else
+            echo "No strong TITAN_SECRET_KEY found; attempting safe legacy credential rotation."
+            umask 077
+            if [ -n "$SECRET_ENV" ]; then
+              printf '%s\n' "$SECRET_ENV" > "$MIGRATION_OLD_ENV_FILE"
+              chmod 600 "$MIGRATION_OLD_ENV_FILE"
+            fi
+            MIGRATION_ENV_ARGS=()
+            if [ -f "$MIGRATION_OLD_ENV_FILE" ]; then
+              MIGRATION_ENV_ARGS+=(--env-file "$MIGRATION_OLD_ENV_FILE")
+            fi
+            d stop --time 30 "$PRIMARY" >/dev/null
+            MIGRATION_TEMP="$(mktemp /etc/atlas/atlas.env.XXXXXX)"
+            if ! d run --rm --network none --entrypoint python \
+              -v "$PRODUCTION_VOLUME:/data" \
+              -e TITAN_DATA_DIR=/data \
+              "${MIGRATION_ENV_ARGS[@]}" \
+              "$IMAGE" -c 'import secrets, sys; from app.services.credentials import rotate_binance_credential_encryption_key; key=secrets.token_urlsafe(48); result=rotate_binance_credential_encryption_key(key); print("TITAN_SECRET_KEY="+key); print("CREDENTIAL_FILES_MIGRATED="+str(result["files_migrated"]), file=sys.stderr)' \
+              > "$MIGRATION_TEMP"; then
+              rm -f "$MIGRATION_TEMP"
+              d start "$PRIMARY" >/dev/null || true
+              echo "Credential rotation preflight failed; the original credential files were preserved and the old primary was restarted." >&2
+              exit 1
+            fi
+            if ! grep -q '^TITAN_SECRET_KEY=' "$MIGRATION_TEMP"; then
+              rm -f "$MIGRATION_TEMP"
+              d start "$PRIMARY" >/dev/null || true
+              echo "Credential rotation did not produce a valid key; old primary restarted." >&2
+              exit 1
+            fi
+            chmod 600 "$MIGRATION_TEMP"
+            mv "$MIGRATION_TEMP" "$PERSISTENT_ENV_FILE"
+            cp "$PERSISTENT_ENV_FILE" "$RUNTIME_ENV_FILE"
+            chmod 600 "$RUNTIME_ENV_FILE"
+            d rm "$PRIMARY" >/dev/null
+            if ! run_primary "$OLD_IMAGE" "$OLD_COMMIT" || ! healthy 8000; then
+              echo "CRITICAL: credential rotation succeeded but the old primary could not be restarted with the new key." >&2
+              exit 1
+            fi
+            echo "CREDENTIAL_ENCRYPTION_KEY_ROTATED=OK"
+          fi
+
+          if [ ! -f "$RUNTIME_ENV_FILE" ]; then
+            cp "$PERSISTENT_ENV_FILE" "$RUNTIME_ENV_FILE"
+            chmod 600 "$RUNTIME_ENV_FILE"
+          fi
 
           # Existing encrypted credential files must remain decryptable before
           # any container replacement. Output only a pass/fail marker, never keys.
@@ -176,59 +280,20 @@ jobs:
             -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
             "$IMAGE" >/dev/null
 
-          healthy() {
-            PORT="$1"
-            for attempt in $(seq 1 30); do
-              if curl -fsS "http://127.0.0.1:$PORT/api/health" | grep -q '"ok":true' \
-                && curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then
-                AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/auth/status" || true)"
-                if [ "$AUTH_CODE" = "200" ]; then return 0; fi
-              fi
-              sleep 2
-            done
-            return 1
-          }
-
           if ! healthy "$STAGING_PORT"; then
             echo "Staging health/frontend/auth checks failed; production was not touched." >&2
             exit 1
           fi
           echo "STAGING_VERIFIED commit=$SHA"
 
-          run_primary() {
-            d run -d --name "$PRIMARY" \
-              --label com.atlas.managed-by=github-actions \
-              --label "com.atlas.commit=$SHA" \
-              --restart unless-stopped \
-              -p 0.0.0.0:8000:8000 \
-              -v "$PRODUCTION_VOLUME:/data" \
-              --env-file "$RUNTIME_ENV_FILE" \
-              --env-file "$RUNTIME_ENV_FILE" \
-              -e TITAN_APP_ENV=production \
-              -e TITAN_AUTH_REQUIRED=true \
-              -e TITAN_DATA_DIR=/data \
-              -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
-              "$1" >/dev/null
-          }
-
           # Promotion is a short stop/start window. Only one container may
           # write to the production SQLite volume at a time.
           d stop --time 30 "$PRIMARY" >/dev/null
           d rm "$PRIMARY" >/dev/null
-          if ! run_primary "$IMAGE" || ! healthy 8000; then
+          if ! run_primary "$IMAGE" "$SHA" || ! healthy 8000; then
             echo "New primary failed; restoring the previous image on the same data volume." >&2
             d rm -f "$PRIMARY" >/dev/null 2>&1 || true
-            if d run -d --name "$PRIMARY" \
-              --label com.atlas.managed-by=github-actions \
-              --label "com.atlas.commit=$OLD_COMMIT" \
-              --restart unless-stopped \
-              -p 0.0.0.0:8000:8000 \
-              -v "$PRODUCTION_VOLUME:/data" \
-              -e TITAN_APP_ENV=production \
-              -e TITAN_AUTH_REQUIRED=true \
-              -e TITAN_DATA_DIR=/data \
-              -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
-              "$OLD_IMAGE" >/dev/null && healthy 8000; then
+            if run_primary "$OLD_IMAGE" "$OLD_COMMIT" && healthy 8000; then
               echo "ROLLBACK_VERIFIED previous_commit=$OLD_COMMIT image=$OLD_IMAGE"
             else
               echo "CRITICAL: automatic rollback could not be health-verified." >&2
