@@ -1,6 +1,6 @@
 const FRAME_PATTERN = /^(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|3d|1w|1M)$/;
 
-export function buildMarketStreamUrl(market, symbol, frame) {
+export function buildMarketStreamUrl(market, symbol, frame, environment = 'live') {
   const rawSymbol = String(symbol || '').trim();
   const pair = rawSymbol.toLowerCase();
   const interval = String(frame || '');
@@ -12,9 +12,10 @@ export function buildMarketStreamUrl(market, symbol, frame) {
     pair + '@depth10@100ms',
     pair + '@trade',
   ].join('/');
+  const isTestnet = String(environment || '').toLowerCase() === 'testnet';
   const host = market === 'futures'
-    ? 'wss://fstream.binance.com/stream?streams='
-    : 'wss://stream.binance.com:9443/stream?streams=';
+    ? (isTestnet ? 'wss://demo-fstream.binance.com/stream?streams=' : 'wss://fstream.binance.com/stream?streams=')
+    : (isTestnet ? 'wss://stream.testnet.binance.vision/stream?streams=' : 'wss://stream.binance.com:9443/stream?streams=');
   return host + streams;
 }
 
