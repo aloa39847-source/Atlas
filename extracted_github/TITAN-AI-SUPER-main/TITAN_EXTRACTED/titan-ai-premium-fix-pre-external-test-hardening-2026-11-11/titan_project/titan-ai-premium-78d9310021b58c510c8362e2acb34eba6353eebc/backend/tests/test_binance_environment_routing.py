@@ -412,6 +412,9 @@ def test_live_adapter_transport_allows_signed_read_only_account_get(monkeypatch)
     ))
     monkeypatch.setattr(adapter, "_api_key", lambda: "masked-key")
     monkeypatch.setattr(adapter, "_api_secret", lambda: "masked-secret")
+    # This transport test isolates the signed account GET from the independent
+    # server-time endpoint; timestamp synchronization/recovery is covered below.
+    monkeypatch.setattr(adapter, "_server_time_offset_ms", lambda base: 0)
     calls = []
     def fake_urlopen(request, timeout=15):
         calls.append((request.full_url, request.method, timeout))
