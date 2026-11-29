@@ -81,6 +81,7 @@ jobs:
           STAGING_PORT="18002"
           RUNTIME_ENV_FILE="/tmp/atlas-runtime-$SHA.env"
           MIGRATION_OLD_ENV_FILE="/tmp/atlas-old-runtime-$SHA.env"
+          MIGRATION_TEMP="/tmp/atlas-key-migration-$SHA.env"
           PERSISTENT_ENV_FILE="/etc/atlas/atlas.env"
           d() { sudo -n docker "$@"; }
 
@@ -117,7 +118,7 @@ jobs:
           cleanup() {
             d rm -f "$STAGING" >/dev/null 2>&1 || true
             d volume rm "$STAGING_VOLUME" >/dev/null 2>&1 || true
-            rm -f "$RUNTIME_ENV_FILE" "$MIGRATION_OLD_ENV_FILE" "$TAR"
+            rm -f "$RUNTIME_ENV_FILE" "$MIGRATION_OLD_ENV_FILE" "$MIGRATION_TEMP" "$TAR"
           }
           trap cleanup EXIT
 
@@ -157,7 +158,7 @@ jobs:
           fi
 
           if [ -f "$PERSISTENT_ENV_FILE" ]; then
-            STORED_SECRET_ENV="$(grep '^TITAN_SECRET_KEY=' "$PERSISTENT_ENV_FILE" || true)"
+            STORED_SECRET_ENV="$(sudo -n cat "$PERSISTENT_ENV_FILE" | grep '^TITAN_SECRET_KEY=' || true)"
             STORED_SECRET_VALUE="${STORED_SECRET_ENV#TITAN_SECRET_KEY=}"
             STORED_SECRET_LOWER="$(printf '%s' "$STORED_SECRET_VALUE" | tr '[:upper:]' '[:lower:]')"
             if [ -z "$STORED_SECRET_ENV" ] || [ "${#STORED_SECRET_VALUE}" -lt 32 ] \
@@ -181,8 +182,10 @@ jobs:
             fi
           elif [ "$KEY_IS_STRONG" = true ]; then
             umask 077
-            printf '%s\n' "$SECRET_ENV" > "$PERSISTENT_ENV_FILE"
-            chmod 600 "$PERSISTENT_ENV_FILE"
+            printf '%s\n' "$SECRET_ENV" > "$MIGRATION_TEMP"
+            chmod 600 "$MIGRATION_TEMP"
+            sudo -n install -m 600 "$MIGRATION_TEMP" "$PERSISTENT_ENV_FILE"
+            rm -f "$MIGRATION_TEMP"
           else
             echo "No strong TITAN_SECRET_KEY found; attempting safe legacy credential rotation."
             umask 077
@@ -195,7 +198,7 @@ jobs:
               MIGRATION_ENV_ARGS+=(--env-file "$MIGRATION_OLD_ENV_FILE")
             fi
             d stop --time 30 "$PRIMARY" >/dev/null
-            MIGRATION_TEMP="$(mktemp /etc/atlas/atlas.env.XXXXXX)"
+            : > "$MIGRATION_TEMP"
             if ! d run --rm --network none --entrypoint python \
               -v "$PRODUCTION_VOLUME:/data" \
               -e TITAN_DATA_DIR=/data \
@@ -214,8 +217,9 @@ jobs:
               exit 1
             fi
             chmod 600 "$MIGRATION_TEMP"
-            mv "$MIGRATION_TEMP" "$PERSISTENT_ENV_FILE"
-            cp "$PERSISTENT_ENV_FILE" "$RUNTIME_ENV_FILE"
+            sudo -n install -m 600 "$MIGRATION_TEMP" "$PERSISTENT_ENV_FILE"
+            rm -f "$MIGRATION_TEMP"
+            sudo -n cat "$PERSISTENT_ENV_FILE" > "$RUNTIME_ENV_FILE"
             chmod 600 "$RUNTIME_ENV_FILE"
             d rm "$PRIMARY" >/dev/null
             if ! run_primary "$OLD_IMAGE" "$OLD_COMMIT" || ! healthy 8000; then
@@ -226,7 +230,7 @@ jobs:
           fi
 
           if [ ! -f "$RUNTIME_ENV_FILE" ]; then
-            cp "$PERSISTENT_ENV_FILE" "$RUNTIME_ENV_FILE"
+            sudo -n cat "$PERSISTENT_ENV_FILE" > "$RUNTIME_ENV_FILE"
             chmod 600 "$RUNTIME_ENV_FILE"
           fi
 
