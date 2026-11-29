@@ -20,7 +20,7 @@ from sqlalchemy import and_, or_, select
 
 from app.core.config import settings
 from app.models import db as dbmod
-from app.models.entities import OrderRecord, PositionRecord, SystemState
+from app.models.entities import DailyRiskSnapshot, OrderRecord, PositionRecord, SystemState
 from app.services.binance_execution import binance_execution_service
 from app.services.core_service import core_service
 from app.services.audit import log_event
@@ -93,7 +93,8 @@ def _account_equity(adapter, market: str) -> tuple[float, float]:
         raise RuntimeError("binance_account_read_failed")
     if market == "futures":
         available = float(account.get("availableBalance", 0) or 0)
-        equity = float(account.get("totalWalletBalance", account.get("totalMarginBalance", available)) or 0)
+        # totalMarginBalance includes unrealized P&L; wallet balance alone does not.
+        equity = float(account.get("totalMarginBalance", account.get("totalWalletBalance", available)) or 0)
     else:
         balances = account.get("balances")
         if not isinstance(balances, list):
@@ -188,27 +189,92 @@ def _daily_loss_cap_usdt(equity: float, risk_limits: dict) -> float:
     return cap
 
 
+def _record_daily_realized(position: PositionRecord, pnl_delta: float) -> None:
+    """Track only the realized P&L delta that occurred during the current UTC day."""
+    value = float(pnl_delta)
+    if not math.isfinite(value):
+        raise RuntimeError("daily_realized_pnl_invalid")
+    metadata = dict(position.metadata_json or {})
+    today = _now().date().isoformat()
+    if metadata.get("daily_realized_pnl_date") != today:
+        metadata["daily_realized_pnl_date"] = today
+        metadata["daily_realized_pnl"] = 0.0
+    try:
+        current = float(metadata.get("daily_realized_pnl", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        raise RuntimeError("daily_realized_pnl_state_invalid")
+    if not math.isfinite(current):
+        raise RuntimeError("daily_realized_pnl_state_invalid")
+    metadata["daily_realized_pnl"] = current + value
+    position.metadata_json = metadata
+
+
 def _daily_loss_exceeded(db, target: str, market: str, equity: float, risk_limits: dict) -> bool:
-    cap = _daily_loss_cap_usdt(equity, risk_limits)
+    if not math.isfinite(equity) or equity <= 0:
+        return True
+    risk_date = _now().date().isoformat()
+    baseline = db.execute(select(DailyRiskSnapshot).where(
+        DailyRiskSnapshot.risk_date == risk_date,
+        DailyRiskSnapshot.environment_mode == target,
+        DailyRiskSnapshot.market_type == market,
+    )).scalars().first()
+    if baseline is None:
+        # Persist the first verified account equity for this UTC day and scope.
+        baseline = DailyRiskSnapshot(
+            risk_date=risk_date,
+            environment_mode=target,
+            market_type=market,
+            baseline_equity=equity,
+        )
+        db.add(baseline)
+        db.commit()
+    try:
+        baseline_equity = float(baseline.baseline_equity)
+    except (TypeError, ValueError, OverflowError):
+        return True
+    if not math.isfinite(baseline_equity) or baseline_equity <= 0:
+        return True
+    cap = _daily_loss_cap_usdt(baseline_equity, risk_limits)
     if cap <= 0:
         return True
+
     cutoff = _now().replace(hour=0, minute=0, second=0, microsecond=0).replace(tzinfo=None)
-    rows = db.execute(select(PositionRecord).where(
+    positions = db.execute(select(PositionRecord).where(
         PositionRecord.environment_mode == target,
         PositionRecord.market_type == market,
         PositionRecord.shadow.is_(False),
-        PositionRecord.status == "closed",
-        PositionRecord.updated_at >= cutoff,
+        or_(
+            PositionRecord.status == "open",
+            and_(PositionRecord.status == "closed", PositionRecord.updated_at >= cutoff),
+        ),
     )).scalars().all()
     realized = 0.0
-    for row in rows:
+    for row in positions:
+        metadata = dict(row.metadata_json or {})
+        if metadata.get("daily_realized_pnl_date") == risk_date:
+            raw_daily_realized = metadata.get("daily_realized_pnl", 0.0)
+        elif not metadata.get("daily_realized_pnl_date"):
+            # Legacy rows have no daily watermark. Count their accumulated
+            # realized loss conservatively until a new close writes a watermark.
+            raw_daily_realized = row.realized_pnl
+        else:
+            raw_daily_realized = 0.0
         try:
-            pnl = float(row.realized_pnl or 0.0)
+            daily_realized = float(raw_daily_realized or 0.0)
         except (TypeError, ValueError, OverflowError):
             return True
-        if not math.isfinite(pnl):
+        if not math.isfinite(daily_realized):
             return True
-        realized += min(0.0, pnl)
+        realized += min(0.0, daily_realized)
+        if row.status == "open":
+            try:
+                unrealized = float(row.unrealized_pnl or 0.0)
+            except (TypeError, ValueError, OverflowError):
+                return True
+            if not math.isfinite(unrealized):
+                return True
+            realized += min(0.0, unrealized)
+
     fee_orders = db.execute(select(OrderRecord).where(
         OrderRecord.environment_mode == target,
         OrderRecord.market_type == market,
@@ -233,24 +299,6 @@ def _daily_loss_exceeded(db, target: str, market: str, equity: float, risk_limit
                 # Daily limits are denominated in USDT; unknown units fail closed.
                 return True
             fees_total += fee
-    open_positions = db.execute(select(PositionRecord).where(
-        PositionRecord.environment_mode == target,
-        PositionRecord.market_type == market,
-        PositionRecord.shadow.is_(False),
-        PositionRecord.status == "open",
-    )).scalars().all()
-    for row in open_positions:
-        # A still-open position may already contain realized P&L from partial
-        # closes. Include it alongside remaining unrealized P&L; otherwise a
-        # sequence of partial exits can evade the daily loss ceiling.
-        try:
-            partial_realized = float(row.realized_pnl or 0.0)
-            unrealized = float(row.unrealized_pnl or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            return True
-        if not math.isfinite(partial_realized) or not math.isfinite(unrealized):
-            return True
-        realized += min(0.0, partial_realized) + min(0.0, unrealized)
     return abs(realized) + fees_total >= cap
 
 
@@ -298,6 +346,7 @@ def _close_position(db, adapter, position: PositionRecord, price: float, target:
     pnl = (actual_exit - entry) * qty_closed if position.side in {"long", "long_spot"} else (entry - actual_exit) * qty_closed
     position.quantity = max(0.0, float(position.quantity) - qty_closed)
     position.realized_pnl = float(position.realized_pnl or 0.0) + pnl
+    _record_daily_realized(position, pnl)
     # The immediate close path has already applied this cumulative fill.
     # Persist the watermark so a later fee-only reconciliation cannot apply it twice.
     close_meta = dict(order.metadata_json or {})
@@ -768,6 +817,7 @@ def _sync_pending_orders(db, adapter, target: str, market: str) -> dict[str, Any
                        else (entry_price - incremental_exit_price)) * delta_quantity
                 position.quantity = max(0.0, float(position.quantity) - delta_quantity)
                 position.realized_pnl = float(position.realized_pnl or 0.0) + pnl
+                _record_daily_realized(position, pnl)
                 summary["positions_updated"] += 1
             elif abs(delta_quote) > max(1e-8, abs(applied_quote) * 1e-9):
                 # Cumulative quantity is unchanged but an authoritative quote
@@ -775,6 +825,7 @@ def _sync_pending_orders(db, adapter, target: str, market: str) -> dict[str, Any
                 # only realized P&L; never change position quantity again.
                 correction = delta_quote if position.side in {"long", "long_spot"} else -delta_quote
                 position.realized_pnl = float(position.realized_pnl or 0.0) + correction
+                _record_daily_realized(position, correction)
                 summary["positions_updated"] += 1
             meta["applied_filled_quantity"] = executed
             meta["applied_filled_quote"] = new_quote
@@ -908,9 +959,6 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
                             not control["live_trading_enabled"] or not control["live_confirmed_by_user"]
                         ))):
                     return 0
-                if _daily_loss_exceeded(db, target, market, equity, control["risk_limits"]):
-                    _flag_stop(db, "daily_loss_limit_reached", emergency=True)
-                    return 1
                 if market == "spot":
                     from app.services.smart_scanner import SmartScannerService
                     scanner = SmartScannerService()
@@ -932,6 +980,11 @@ def run(interval_seconds: int = 60, stop_event: threading.Event | None = None) -
                     raise RuntimeError("market_analysis_failed")
                 items = {str(row.get("symbol")): row for row in scan.get("items", []) if isinstance(row, dict)}
                 _manage_positions(db, adapter, items, target, market)
+                available, equity = _account_equity(adapter, market)
+                control = _read_control()
+                if not control or _daily_loss_exceeded(db, target, market, equity, control["risk_limits"]):
+                    _flag_stop(db, "daily_loss_limit_reached", emergency=True)
+                    return 1
                 current_exposure, open_count = _exposure_snapshot(db, adapter, target, market, items)
                 for item in scan.get("items", []):
                     control = _read_control()
