@@ -437,7 +437,7 @@ def _required_futures_leverage_for_minimum_notional(
 
 
 def _open_signal(
-    db, adapter, item: dict, target: str, market:
+    db, adapter, item: dict, target: str, market,
     available: float, equity: float, risk_limits: dict,
     current_exposure: float, open_count: int,
 ) -> None:
