@@ -102,7 +102,10 @@ export default function TerminalDashboard() {
     setMarketError('')
     const pair = symbol.replace('/','').toUpperCase()
     try {
-      const host = market==='futures' ? 'https://fapi.binance.com/fapi/v1' : 'https://api.binance.com/api/v3'
+      const isTestnet = selectedTarget === 'testnet'
+      const host = market==='futures'
+        ? (isTestnet ? 'https://demo-fapi.binance.com/fapi/v1' : 'https://fapi.binance.com/fapi/v1')
+        : (isTestnet ? 'https://testnet.binance.vision/api/v3' : 'https://api.binance.com/api/v3')
       const [t,k,d,tr] = await Promise.all([
         fetch(`${host}/ticker/24hr?symbol=${pair}`).then(r=>{if(!r.ok) throw new Error('ticker HTTP '+r.status);return r.json()}),
         fetch(`${host}/klines?symbol=${pair}&interval=${frame}&limit=90`).then(r=>{if(!r.ok) throw new Error('klines HTTP '+r.status);return r.json()}),
@@ -120,7 +123,7 @@ export default function TerminalDashboard() {
       // Keep the last verified snapshot visible during a temporary REST outage.
       setMarketError('تعذر تحديث لقطة Binance: '+e.message)
     }
-  },[symbol,frame,market])
+  },[symbol,frame,market,selectedTarget])
 
 
   useEffect(()=>{
@@ -231,7 +234,7 @@ export default function TerminalDashboard() {
       }
       setStreamStatus('connecting')
       try {
-        const url=buildMarketStreamUrl(market,symbol,frame)
+        const url=buildMarketStreamUrl(market,symbol,frame,selectedTarget)
         socket=new WebSocket(url)
       } catch {
         scheduleReconnect()
@@ -297,7 +300,7 @@ export default function TerminalDashboard() {
       if(heartbeatTimer) clearInterval(heartbeatTimer)
       try{socket?.close()}catch{}
     }
-  },[market,symbol,frame])
+  },[market,symbol,frame,selectedTarget])
 
   const price = Number(ticker?.lastPrice || 0)
   const chart = useMemo(()=>{
