@@ -12,6 +12,15 @@ test('spot and futures market streams subscribe to ticker, candles, depth and tr
   }
 })
 
+test('testnet streams route to the isolated Spot and USD-M Futures demo hosts', () => {
+  const spot = buildMarketStreamUrl('spot', 'BTCUSDT', '15m', 'testnet')
+  const futures = buildMarketStreamUrl('futures', 'ETHUSDT', '1h', 'testnet')
+  assert.match(spot, /^wss:\/\/stream\.testnet\.binance\.vision\/stream\?streams=/)
+  assert.match(futures, /^wss:\/\/demo-fstream\.binance\.com\/stream\?streams=/)
+  assert.ok(spot.includes('btcusdt@ticker'))
+  assert.ok(futures.includes('ethusdt@kline_1h'))
+})
+
 test('market stream URL rejects malformed symbols and unsupported intervals', () => {
   assert.throws(() => buildMarketStreamUrl('spot', 'BTC/USDT?x=1', '15m'), /invalid_binance_stream_symbol/)
   assert.throws(() => buildMarketStreamUrl('spot', 'BTCUSDT', '2m'), /invalid_binance_stream_interval/)

@@ -2787,6 +2787,18 @@ async def master_stop(request):
             return J({"ok": False, "error": "demo_worker_stop_failed",
                       "emergency_stop_latched": True,
                       "worker": stopped, "state": emergency_state}, 503)
+        if close_positions:
+            # Never acknowledge a close-all request when the current stop path
+            # only stops the worker. Stop new execution first, then report that
+            # positions still require an explicit, verified close workflow.
+            return J({
+                **result,
+                "ok": False,
+                "error": "close_positions_not_implemented",
+                "positions_closed": False,
+                "worker": stopped,
+                "note": "The worker is stopped. Existing exchange positions remain open; close them through the verified position-close workflow.",
+            }, 501)
         return J({**result, "worker": stopped})
     except Exception as e:
         db.rollback()

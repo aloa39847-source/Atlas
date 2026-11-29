@@ -125,9 +125,10 @@ jobs:
           fi
           SECRET_ENV="$FILE_SECRET_ENV"
           if [ -z "$SECRET_ENV" ]; then SECRET_ENV="$PRIMARY_SECRET_ENV"; fi
-          SECRET_VALUE="\${SECRET_ENV#TITAN_SECRET_KEY=}"
+          SECRET_VALUE="$(printf '%s' "$SECRET_ENV" | sed 's/^TITAN_SECRET_KEY=//')"
           SECRET_LOWER="$(printf '%s' "$SECRET_VALUE" | tr '[:upper:]' '[:lower:]')"
-          if [ -z "$SECRET_ENV" ] || [ "\${#SECRET_VALUE}" -lt 32 ] \
+          SECRET_LENGTH="$(printf '%s' "$SECRET_VALUE" | wc -c | tr -d '[:space:]')"
+          if [ -z "$SECRET_ENV" ] || [ "$SECRET_LENGTH" -lt 32 ] \
             || [[ "$SECRET_LOWER" == *dev-only-change-locally* ]] \
             || [[ "$SECRET_LOWER" == *replace_with* ]] \
             || [[ "$SECRET_LOWER" == *change_me* ]] \

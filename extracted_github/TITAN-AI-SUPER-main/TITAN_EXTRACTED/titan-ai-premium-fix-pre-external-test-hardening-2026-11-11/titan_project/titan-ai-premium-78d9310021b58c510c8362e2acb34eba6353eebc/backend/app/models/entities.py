@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -317,6 +317,23 @@ class PositionRecord(Base):
     status: Mapped[str] = mapped_column(String(24), default="open", index=True)  # open,closed
     shadow: Mapped[bool] = mapped_column(Boolean, default=True)
     metadata_json: Mapped[dict | None] = mapped_column("metadata", JSON, nullable=True)
+
+
+class DailyRiskSnapshot(Base):
+    """Persistent UTC-day equity baseline for one Binance account/market scope."""
+
+    __tablename__ = "daily_risk_snapshots"
+    __table_args__ = (
+        UniqueConstraint("risk_date", "environment_mode", "market_type",
+                         name="uq_daily_risk_scope_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    risk_date: Mapped[str] = mapped_column(String(10), index=True)
+    environment_mode: Mapped[str] = mapped_column(String(16), index=True)
+    market_type: Mapped[str] = mapped_column(String(16), index=True)
+    baseline_equity: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class PortfolioSnapshot(Base):

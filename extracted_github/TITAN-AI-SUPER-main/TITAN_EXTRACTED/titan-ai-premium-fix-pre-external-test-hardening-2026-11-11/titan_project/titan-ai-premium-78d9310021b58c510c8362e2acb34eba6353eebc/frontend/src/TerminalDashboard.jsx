@@ -102,7 +102,10 @@ export default function TerminalDashboard() {
     setMarketError('')
     const pair = symbol.replace('/','').toUpperCase()
     try {
-      const host = market==='futures' ? 'https://fapi.binance.com/fapi/v1' : 'https://api.binance.com/api/v3'
+      const isTestnet = selectedTarget === 'testnet'
+      const host = market==='futures'
+        ? (isTestnet ? 'https://demo-fapi.binance.com/fapi/v1' : 'https://fapi.binance.com/fapi/v1')
+        : (isTestnet ? 'https://testnet.binance.vision/api/v3' : 'https://api.binance.com/api/v3')
       const [t,k,d,tr] = await Promise.all([
         fetch(`${host}/ticker/24hr?symbol=${pair}`).then(r=>{if(!r.ok) throw new Error('ticker HTTP '+r.status);return r.json()}),
         fetch(`${host}/klines?symbol=${pair}&interval=${frame}&limit=90`).then(r=>{if(!r.ok) throw new Error('klines HTTP '+r.status);return r.json()}),
@@ -114,13 +117,13 @@ export default function TerminalDashboard() {
       setCandles((k||[]).filter(x=>Number(x[6]) < Date.now()).map(x=>({time:x[0],open:Number(x[1]),high:Number(x[2]),low:Number(x[3]),close:Number(x[4]),volume:Number(x[5])})))
       setBook(d)
       setTrades(tr||[])
-      setMarketDataSource('REST snapshot')
+      setMarketDataSource(isTestnet ? 'Binance Testnet REST snapshot' : 'Binance REST snapshot')
       setLastMarketUpdate(new Date().toISOString())
     } catch (e) {
       // Keep the last verified snapshot visible during a temporary REST outage.
       setMarketError('تعذر تحديث لقطة Binance: '+e.message)
     }
-  },[symbol,frame,market])
+  },[symbol,frame,market,selectedTarget])
 
 
   useEffect(()=>{
@@ -231,7 +234,7 @@ export default function TerminalDashboard() {
       }
       setStreamStatus('connecting')
       try {
-        const url=buildMarketStreamUrl(market,symbol,frame)
+        const url=buildMarketStreamUrl(market,symbol,frame,selectedTarget)
         socket=new WebSocket(url)
       } catch {
         scheduleReconnect()
@@ -250,7 +253,7 @@ export default function TerminalDashboard() {
         if(!event) return
         lastMessageAt=Date.now()
         setLastMarketUpdate(new Date(lastMessageAt).toISOString())
-        setMarketDataSource('Binance WebSocket')
+        setMarketDataSource(selectedTarget === 'testnet' ? 'Binance Testnet WebSocket' : 'Binance WebSocket')
         if(event.type==='ticker') {
           setTicker(previous=>({...previous,
             lastPrice:event.lastPrice,
@@ -297,7 +300,7 @@ export default function TerminalDashboard() {
       if(heartbeatTimer) clearInterval(heartbeatTimer)
       try{socket?.close()}catch{}
     }
-  },[market,symbol,frame])
+  },[market,symbol,frame,selectedTarget])
 
   const price = Number(ticker?.lastPrice || 0)
   const chart = useMemo(()=>{
