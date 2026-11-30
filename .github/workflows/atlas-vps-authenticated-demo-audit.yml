@@ -45,13 +45,13 @@ jobs:
       - name: Checkout the exact deployed commit
         uses: actions/checkout@v4
         with:
-          ref: ${ github.event.workflow_run.head_sha }
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Configure verified SSH access
         shell: bash
         env:
-          VPS_SSH_KEY: ${ secrets.VPS_SSH_KEY }
-          VPS_KNOWN_HOSTS: ${ secrets.VPS_KNOWN_HOSTS }
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           test -n "${VPS_SSH_KEY}"
@@ -64,9 +64,9 @@ jobs:
       - name: Start a disposable authenticated Demo app on the VPS
         shell: bash
         env:
-          VPS_HOST: ${ secrets.VPS_HOST }
-          VPS_USER: ${ secrets.VPS_USER }
-          DEPLOY_SHA: ${ github.event.workflow_run.head_sha }
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           test -n "${VPS_HOST}"
@@ -80,7 +80,7 @@ jobs:
 
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" \
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" \
             "bash -s -- '${DEPLOY_SHA}' '${GITHUB_RUN_ID}' '${REMOTE_DIR}' '${REMOTE_CONTAINER}' '${REMOTE_PORT}'" <<'REMOTE'
           set -euo pipefail
           SHA="$1"
@@ -154,45 +154,45 @@ jobs:
       - name: Copy authenticated audit script to the VPS
         shell: bash
         env:
-          VPS_HOST: ${ secrets.VPS_HOST }
-          VPS_USER: ${ secrets.VPS_USER }
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           SCP=(scp -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           "${SCP[@]}" scripts/atlas-authenticated-demo-audit.cjs \
-            "${VPS_USER}${VPS_HOST}:${REMOTE_DIR}/authenticated-audit.cjs"
+            "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/authenticated-audit.cjs"
 
       - name: Run authenticated dashboard and Demo Shadow open-close audit
         shell: bash
         env:
-          VPS_HOST: ${ secrets.VPS_HOST }
-          VPS_USER: ${ secrets.VPS_USER }
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" \
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" \
             "sudo -n docker run --rm --network host --env-file '${REMOTE_DIR}/audit.env' -v '${REMOTE_DIR}:/work' -w /work mcr.microsoft.com/playwright:v1.56.1-noble bash -lc 'npm install --no-save --package-lock=false playwright@1.56.1 >/dev/null 2>&1 && node authenticated-audit.cjs'"
 
       - name: Retrieve authenticated Demo report and screenshot
         if: always() && env.REMOTE_DIR != ''
         shell: bash
         env:
-          VPS_HOST: ${ secrets.VPS_HOST }
-          VPS_USER: ${ secrets.VPS_USER }
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           mkdir -p atlas-authenticated-demo-audit
           SCP=(scp -r -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          "${SCP[@]}" "${VPS_USER}${VPS_HOST}:${REMOTE_DIR}/results/." atlas-authenticated-demo-audit/ || true
+          "${SCP[@]}" "${VPS_USER}@${VPS_HOST}:${REMOTE_DIR}/results/." atlas-authenticated-demo-audit/ || true
 
       - name: Upload authenticated Demo audit artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: atlas-authenticated-demo-audit-${ github.run_id }
+          name: atlas-authenticated-demo-audit-${{ github.run_id }}
           path: atlas-authenticated-demo-audit/
           if-no-files-found: warn
           retention-days: 14
@@ -201,13 +201,13 @@ jobs:
         if: always() && env.REMOTE_CONTAINER != ''
         shell: bash
         env:
-          VPS_HOST: ${ secrets.VPS_HOST }
-          VPS_USER: ${ secrets.VPS_USER }
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" "bash -s -- '${REMOTE_CONTAINER}' '${REMOTE_DIR}'" <<'REMOTE'
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${REMOTE_CONTAINER}' '${REMOTE_DIR}'" <<'REMOTE'
           set -euo pipefail
           CONTAINER="$1"
           REMOTE_DIR="$2"
