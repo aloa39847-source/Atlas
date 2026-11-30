@@ -197,6 +197,13 @@ def main() -> int:
     if futures_credentials_present:
         if futures_auth_ok and futures_account_status.get("account_can_trade") is True:
             futures_trade_validation = futures_adapter.validate_testnet_trade_permission(symbol)
+            # The first status snapshot is intentionally read before order/test,
+            # so its cached TRADE-scope flag is still false. Refresh after a
+            # successful non-matching-engine permission validation so the
+            # consolidated report reflects the verified readiness state.
+            if futures_trade_validation.get("ok") is True and futures_trade_validation.get("verified") is True:
+                futures_account_status = futures_adapter.status()
+                futures_auth_ok = futures_account_status.get("connected") is True
         else:
             futures_trade_validation = {
                 "ok": False, "skipped": True,
