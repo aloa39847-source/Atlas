@@ -58,7 +58,7 @@ jobs:
                   out[p.relative_to(root).as_posix()]=h
           print(json.dumps(out,sort_keys=True))
           PY
-          "\${SSH[@]}" "$VPS_USER@$VPS_HOST" "python3 - '$REMOTE_DIR'" > "$RUNNER_TEMP/vps.json" <<'PY'
+          ssh -i "$RUNNER_TEMP/atlas-ssh/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" "python3 - '$REMOTE_DIR'" > "$RUNNER_TEMP/vps.json" <<'PY'
           import hashlib,json,pathlib,sys
           root=pathlib.Path(sys.argv[1]).expanduser()
           if not root.is_dir() or not (root/"Dockerfile").is_file():
