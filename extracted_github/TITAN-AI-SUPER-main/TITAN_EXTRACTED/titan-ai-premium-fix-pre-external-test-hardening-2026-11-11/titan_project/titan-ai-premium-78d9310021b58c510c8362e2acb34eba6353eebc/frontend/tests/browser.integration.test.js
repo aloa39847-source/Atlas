@@ -313,3 +313,60 @@ test('Vite live terminal supports market streams, navigation, actions and Androi
     if (child.exitCode === null) child.kill('SIGKILL')
   }
 })
+
+
+test('auth-required dashboard boot renders login without probing /auth/me when no token exists', async () => {
+  const port = await freePort()
+  const frontendDir = fileURLToPath(new URL('..', import.meta.url))
+  const viteBin = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
+  const child = spawn(process.execPath, [viteBin, '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    cwd: frontendDir,
+    stdio: 'ignore',
+  })
+  let browser
+  const base = `http://127.0.0.1:${port}`
+  let authMeRequests = 0
+  try {
+    let ready = false
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      if (child.exitCode !== null) throw new Error(`Vite dev server exited with code ${child.exitCode}`)
+      try {
+        const response = await fetch(base)
+        if (response.ok && (await response.text()).includes('/src/main.jsx')) {
+          ready = true
+          break
+        }
+      } catch {}
+      await delay(150)
+    }
+    assert.ok(ready, 'Vite development server did not become ready')
+
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
+    const page = await browser.newPage()
+    await page.route('**/api/**', async route => {
+      const path = new URL(route.request().url()).pathname
+      let body = {}
+      if (path === '/api/auth/status') body = { auth_required: true, has_user: true }
+      else if (path === '/api/auth/me') {
+        authMeRequests += 1
+        await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ detail: 'Authentication required' }) })
+        return
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    })
+
+    await page.goto(base, { waitUntil: 'networkidle' })
+    await page.getByText('تسجيل دخول خاص').waitFor()
+    assert.equal(authMeRequests, 0, 'a fresh browser session must not call /api/auth/me without a bearer token')
+    await page.getByLabel('البريد الإلكتروني').waitFor()
+    await page.getByLabel('كلمة المرور').waitFor()
+  } finally {
+    if (browser) await browser.close()
+    child.kill('SIGTERM')
+    await Promise.race([
+      new Promise(resolve => child.once('exit', resolve)),
+      delay(2000),
+    ])
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+})
