@@ -1,0 +1,230 @@
+name: Atlas Authenticated Demo VPS Audit
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/atlas-vps-authenticated-demo-audit.yml'
+      - 'scripts/atlas-authenticated-demo-audit.cjs'
+  workflow_run:
+    workflows: ["Atlas VPS Verified Production Deploy"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-authenticated-demo-vps-audit
+  cancel-in-progress: false
+
+jobs:
+  validate-audit-code:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout pull request code
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate authenticated audit script
+        run: node --check scripts/atlas-authenticated-demo-audit.cjs
+
+  authenticated-demo-audit:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the exact deployed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${ github.event.workflow_run.head_sha }
+
+      - name: Configure verified SSH access
+        shell: bash
+        env:
+          VPS_SSH_KEY: ${ secrets.VPS_SSH_KEY }
+          VPS_KNOWN_HOSTS: ${ secrets.VPS_KNOWN_HOSTS }
+        run: |
+          set -euo pipefail
+          test -n "${VPS_SSH_KEY}"
+          test -n "${VPS_KNOWN_HOSTS}"
+          install -m 700 -d "${RUNNER_TEMP}/atlas-ssh"
+          printf '%s\n' "${VPS_SSH_KEY}" > "${RUNNER_TEMP}/atlas-ssh/id_ed25519"
+          printf '%s\n' "${VPS_KNOWN_HOSTS}" > "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+          chmod 600 "${RUNNER_TEMP}/atlas-ssh/id_ed25519" "${RUNNER_TEMP}/atlas-ssh/known_hosts"
+
+      - name: Start a disposable authenticated Demo app on the VPS
+        shell: bash
+        env:
+          VPS_HOST: ${ secrets.VPS_HOST }
+          VPS_USER: ${ secrets.VPS_USER }
+          DEPLOY_SHA: ${ github.event.workflow_run.head_sha }
+        run: |
+          set -euo pipefail
+          test -n "${VPS_HOST}"
+          test -n "${VPS_USER}"
+          [[ "${DEPLOY_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          REMOTE_DIR="/tmp/atlas-auth-demo-audit-${GITHUB_RUN_ID}"
+          REMOTE_CONTAINER="atlas-auth-demo-${GITHUB_RUN_ID}"
+          REMOTE_PORT="$((20000 + GITHUB_RUN_ID % 20000))"
+          printf 'REMOTE_DIR=%s\nREMOTE_CONTAINER=%s\nREMOTE_PORT=%s\n' \
+            "${REMOTE_DIR}" "${REMOTE_CONTAINER}" "${REMOTE_PORT}" >> "${GITHUB_ENV}"
+
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" \
+            "bash -s -- '${DEPLOY_SHA}' '${GITHUB_RUN_ID}' '${REMOTE_DIR}' '${REMOTE_CONTAINER}' '${REMOTE_PORT}'" <<'REMOTE'
+          set -euo pipefail
+          SHA="$1"
+          RUN_ID="$2"
+          REMOTE_DIR="$3"
+          CONTAINER="$4"
+          PORT="$5"
+          IMAGE="titan-ai:candidate-$SHA"
+          d() { sudo -n docker "$@"; }
+
+          d image inspect "$IMAGE" >/dev/null
+          install -d -m 700 "$REMOTE_DIR"
+          if d container inspect "$CONTAINER" >/dev/null 2>&1; then
+            echo "Temporary audit container name already exists; refusing to reuse it." >&2
+            exit 1
+          fi
+
+          EMAIL="atlas-audit-$RUN_ID@example.invalid"
+          PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          EPHEMERAL_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          umask 077
+          printf 'ATLAS_BASE_URL=http://127.0.0.1:%s\nATLAS_AUDIT_EMAIL=%s\nATLAS_AUDIT_PASSWORD=%s\n' \
+            "$PORT" "$EMAIL" "$PASSWORD" > "$REMOTE_DIR/audit.env"
+          chmod 600 "$REMOTE_DIR/audit.env"
+
+          d run -d --name "$CONTAINER" \
+            --label com.atlas.managed-by=github-actions-authenticated-audit \
+            --label "com.atlas.commit=$SHA" \
+            --label "com.atlas.audit-run=$RUN_ID" \
+            --restart no \
+            -p "127.0.0.1:$PORT:8000" \
+            --tmpfs /data:rw,nosuid,size=128m \
+            -e TITAN_APP_ENV=production \
+            -e TITAN_AUTH_REQUIRED=true \
+            -e "TITAN_ALLOWED_EMAILS=$EMAIL" \
+            -e "TITAN_ADMIN_EMAILS=$EMAIL" \
+            -e "TITAN_SECRET_KEY=$EPHEMERAL_SECRET" \
+            -e TITAN_DATA_DIR=/data \
+            -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
+            -e TITAN_LIVE_TRADING_ENABLED=false \
+            "$IMAGE" >/dev/null
+
+          DATA_MOUNT_TYPE="$(d inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}{{end}}{{end}}' "$CONTAINER")"
+          test "$DATA_MOUNT_TYPE" = "tmpfs"
+
+          HEALTHY=0
+          for attempt in $(seq 1 45); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" | grep -q '"ok":true'; then
+              HEALTHY=1
+              break
+            fi
+            sleep 2
+          done
+          test "$HEALTHY" = "1"
+
+          AUTH_STATUS="$(curl -fsS "http://127.0.0.1:$PORT/api/auth/status")"
+          printf '%s' "$AUTH_STATUS" | python3 -c \
+            'import json,sys; d=json.load(sys.stdin); assert d.get("auth_required") is True and d.get("has_user") is False'
+
+          # Bootstrap a throwaway allowlisted user. The password is piped to
+          # the container over stdin; it is not placed in command arguments or logs.
+          BOOTSTRAP_CODE='import sys; from app.models.db import SessionLocal, init_db; from app.services.auth_service import set_password; init_db(); db=SessionLocal(); user=set_password(db, sys.argv[1], sys.stdin.read()); db.commit(); print("TEMP_AUTH_USER_READY"); db.close()'
+          printf '%s' "$PASSWORD" | d exec -i "$CONTAINER" python -c "$BOOTSTRAP_CODE" "$EMAIL" | grep -q 'TEMP_AUTH_USER_READY'
+
+          AUTH_STATUS="$(curl -fsS "http://127.0.0.1:$PORT/api/auth/status")"
+          printf '%s' "$AUTH_STATUS" | python3 -c \
+            'import json,sys; d=json.load(sys.stdin); assert d.get("auth_required") is True and d.get("has_user") is True and d.get("allowlist_configured") is True'
+          echo "ISOLATED_AUTHENTICATED_DEMO_READY commit=$SHA port=$PORT"
+          REMOTE
+
+      - name: Copy authenticated audit script to the VPS
+        shell: bash
+        env:
+          VPS_HOST: ${ secrets.VPS_HOST }
+          VPS_USER: ${ secrets.VPS_USER }
+        run: |
+          set -euo pipefail
+          SCP=(scp -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SCP[@]}" scripts/atlas-authenticated-demo-audit.cjs \
+            "${VPS_USER}${VPS_HOST}:${REMOTE_DIR}/authenticated-audit.cjs"
+
+      - name: Run authenticated dashboard and Demo Shadow open-close audit
+        shell: bash
+        env:
+          VPS_HOST: ${ secrets.VPS_HOST }
+          VPS_USER: ${ secrets.VPS_USER }
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" \
+            "sudo -n docker run --rm --network host --env-file '${REMOTE_DIR}/audit.env' -v '${REMOTE_DIR}:/work' -w /work mcr.microsoft.com/playwright:v1.56.1-noble bash -lc 'npm install --no-save --package-lock=false playwright@1.56.1 >/dev/null 2>&1 && node authenticated-audit.cjs'"
+
+      - name: Retrieve authenticated Demo report and screenshot
+        if: always() && env.REMOTE_DIR != ''
+        shell: bash
+        env:
+          VPS_HOST: ${ secrets.VPS_HOST }
+          VPS_USER: ${ secrets.VPS_USER }
+        run: |
+          set -euo pipefail
+          mkdir -p atlas-authenticated-demo-audit
+          SCP=(scp -r -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SCP[@]}" "${VPS_USER}${VPS_HOST}:${REMOTE_DIR}/results/." atlas-authenticated-demo-audit/ || true
+
+      - name: Upload authenticated Demo audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-authenticated-demo-audit-${ github.run_id }
+          path: atlas-authenticated-demo-audit/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove temporary app, credentials, and audit files
+        if: always() && env.REMOTE_CONTAINER != ''
+        shell: bash
+        env:
+          VPS_HOST: ${ secrets.VPS_HOST }
+          VPS_USER: ${ secrets.VPS_USER }
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          "${SSH[@]}" "${VPS_USER}${VPS_HOST}" "bash -s -- '${REMOTE_CONTAINER}' '${REMOTE_DIR}'" <<'REMOTE'
+          set -euo pipefail
+          CONTAINER="$1"
+          REMOTE_DIR="$2"
+          if sudo -n docker container inspect "$CONTAINER" >/dev/null 2>&1; then
+            MANAGED="$(sudo -n docker inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$CONTAINER")"
+            if [ "$MANAGED" = "github-actions-authenticated-audit" ]; then
+              sudo -n docker rm -f "$CONTAINER" >/dev/null
+            else
+              echo "Refusing to remove an unrecognized container." >&2
+              exit 1
+            fi
+          fi
+          rm -rf "$REMOTE_DIR"
+          echo "ISOLATED_AUTHENTICATED_DEMO_CLEANUP=OK"
+          REMOTE
+
+      - name: Remove temporary SSH material
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/atlas-ssh"
