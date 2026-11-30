@@ -172,3 +172,54 @@ def test_status_reports_ready_only_after_cached_order_test_validation(monkeypatc
     assert status["api_key_trade_permission_verified"] is True
     assert status["execution_ready"] is True
     assert status["execution_readiness_check"] == "ok"
+
+
+def test_futures_demo_permission_probe_respects_50_usdt_minimum(monkeypatch):
+    adapter = _adapter("futures")
+    monkeypatch.setattr(adapter, "_api_key", lambda: "futures-testnet-key")
+    monkeypatch.setattr(adapter, "_api_secret", lambda: "futures-testnet-secret")
+    monkeypatch.setattr(adapter, "status", lambda: {
+        "connected": True, "account_can_trade": True,
+    })
+    monkeypatch.setattr(adapter, "_symbol_filters", lambda symbol: {
+        "marketStepSize": 0.0001, "marketMinQty": 0.0001,
+        "marketMaxQty": 100, "minNotional": 5,
+    })
+    monkeypatch.setattr(adapter, "_market_price", lambda symbol: 60000.0)
+    calls = []
+
+    def fake_request(method, path, signed=False, params=None):
+        calls.append((method, path, signed, dict(params or {})))
+        if path == "/fapi/v1/positionSide/dual":
+            return {"dualSidePosition": False}
+        return {}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+    result = adapter.validate_testnet_trade_permission("BTCUSDT")
+
+    assert result["ok"] is True
+    assert result["order_submitted"] is False
+    order_test = next(call for call in calls if call[1] == "/fapi/v1/order/test")
+    quantity = float(order_test[3]["quantity"])
+    assert quantity == 0.0009
+    assert quantity * 60000.0 >= 50.0
+
+
+def test_futures_demo_exchange_filters_floor_minimum_notional(monkeypatch):
+    adapter = _adapter("futures")
+    monkeypatch.setattr(adapter, "get_exchange_info", lambda symbol: {
+        "symbols": [{
+            "symbol": "BTCUSDT",
+            "status": "TRADING",
+            "filters": [
+                {"filterType": "LOT_SIZE", "stepSize": "0.0001", "minQty": "0.0001", "maxQty": "100"},
+                {"filterType": "MARKET_LOT_SIZE", "stepSize": "0.0001", "minQty": "0.0001", "maxQty": "100"},
+                {"filterType": "MIN_NOTIONAL", "minNotional": "5"},
+                {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+            ],
+        }],
+    })
+
+    filters = adapter._symbol_filters("BTCUSDT")
+
+    assert filters["minNotional"] == 50.0
