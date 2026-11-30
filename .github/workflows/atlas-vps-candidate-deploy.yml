@@ -210,6 +210,7 @@ jobs:
             --env-file "$RUNTIME_ENV_FILE" \
             -e TITAN_APP_ENV=production \
             -e TITAN_AUTH_REQUIRED=true \
+            -e TITAN_LIVE_TRADING_ENABLED=false \
             -e TITAN_DATA_DIR=/data \
             -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
             "$IMAGE" >/dev/null
@@ -243,6 +244,7 @@ jobs:
               --env-file "$RUNTIME_ENV_FILE" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
+            -e TITAN_LIVE_TRADING_ENABLED=false \
               -e TITAN_DATA_DIR=/data \
               -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
               "$1" >/dev/null
@@ -264,6 +266,7 @@ jobs:
               --env-file "$RUNTIME_ENV_FILE" \
               -e TITAN_APP_ENV=production \
               -e TITAN_AUTH_REQUIRED=true \
+            -e TITAN_LIVE_TRADING_ENABLED=false \
               -e TITAN_DATA_DIR=/data \
               -e TITAN_DATABASE_URL=sqlite:////data/titan.db \
               "$OLD_IMAGE" >/dev/null && healthy 8000; then
