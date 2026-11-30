@@ -138,6 +138,32 @@ jobs:
           mode_for_test = get("/fapi/v1/positionSide/dual", {**params_mode_test, "signature": sig_mode_test})
           if not isinstance(mode_for_test, dict) or not isinstance(mode_for_test.get("dualSidePosition"), bool):
               raise SystemExit("Futures Demo position mode unavailable for safe order-test validation.")
+
+          # Refuse to run even the non-matching-engine validation if BTCUSDT
+          # already has a resting order or a live position on this Demo account.
+          params_open = {"symbol": "BTCUSDT", "timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
+          query_open = urllib.parse.urlencode(params_open)
+          sig_open = hmac.new(SECRET, query_open.encode(), hashlib.sha256).hexdigest()
+          open_orders = get("/fapi/v1/openOrders", {**params_open, "signature": sig_open})
+          if not isinstance(open_orders, list):
+              raise SystemExit("Futures Demo open-order state unavailable; refusing to continue.")
+          if open_orders:
+              raise SystemExit("Pre-existing BTCUSDT Futures Demo open orders found; refusing to touch the account.")
+          params_pos = {"symbol": "BTCUSDT", "timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
+          query_pos = urllib.parse.urlencode(params_pos)
+          sig_pos = hmac.new(SECRET, query_pos.encode(), hashlib.sha256).hexdigest()
+          positions = get("/fapi/v2/positionRisk", {**params_pos, "signature": sig_pos})
+          if not isinstance(positions, list):
+              raise SystemExit("Futures Demo position state unavailable; refusing to continue.")
+          from decimal import Decimal
+          nonzero_positions = [
+              item for item in positions
+              if item.get("symbol") == "BTCUSDT" and Decimal(str(item.get("positionAmt", "0"))) != 0
+          ]
+          if nonzero_positions:
+              raise SystemExit("Pre-existing BTCUSDT Futures Demo position found; refusing to touch the account.")
+          print("FUTURES_DEMO_BTCUSDT_OPEN_ORDERS=0")
+          print("FUTURES_DEMO_BTCUSDT_POSITION=FLAT")
           test_params = {
               "symbol": "BTCUSDT", "side": "BUY", "type": "MARKET",
               "quantity": quantity_text, "newOrderRespType": "ACK",
@@ -168,6 +194,7 @@ jobs:
           print("FUTURES_DEMO_ORDER_TEST=PASS")
           print("FUTURES_DEMO_ORDER_TEST_QUANTITY=" + quantity_text)
           print("FUTURES_DEMO_ORDER_TEST_NOTIONAL_ESTIMATE_USDT=" + str((quantity * price).quantize(Decimal("0.01"))))
+          print("FUTURES_DEMO_ORDER_TEST_IS_NON_MATCHING_ENGINE=YES")
 
           params2 = {"timestamp": int(time.time() * 1000) + offset, "recvWindow": 10000}
           query2 = urllib.parse.urlencode(params2)
