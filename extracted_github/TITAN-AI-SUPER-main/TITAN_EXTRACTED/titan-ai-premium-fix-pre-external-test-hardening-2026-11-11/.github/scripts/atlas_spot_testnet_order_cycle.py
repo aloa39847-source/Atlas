@@ -46,8 +46,8 @@ def filters_for(adapter):
     regular_lot = filters.get("LOT_SIZE") or {}
     lot = market_lot if Decimal(str(market_lot.get("stepSize", "0") or "0")) > 0 else regular_lot
     step = Decimal(str(lot.get("stepSize", "0")))
-    min_qty = Decimal(str(lot.get("minQty", "0")))
-    max_qty = Decimal(str(lot.get("maxQty", "0")))
+    min_qty = Decimal(str(lot.get("minQty", "0") or regular_lot.get("minQty", "0")))
+    max_qty = Decimal(str(lot.get("maxQty", "0") or regular_lot.get("maxQty", "0")))
     min_notional_filter = filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL") or {}
     min_notional = Decimal(str(min_notional_filter.get("minNotional", min_notional_filter.get("notional", "0")) or "0"))
     if min_notional_filter.get("applyMinToMarket") is False or min_notional_filter.get("applyToMarket") is False:
