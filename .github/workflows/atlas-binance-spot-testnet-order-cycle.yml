@@ -31,7 +31,7 @@ jobs:
       - name: Require explicit one-run approval and validate source
         shell: bash
         env:
-          APPROVAL: \${{ inputs.approval }}
+          APPROVAL: ${{ inputs.approval }}
         run: |
           set -euo pipefail
           test "$APPROVAL" = "YES_I_APPROVE_SPOT_TESTNET_BUY_SELL" || {
@@ -49,12 +49,12 @@ jobs:
       - name: Configure verified VPS SSH and isolated payload
         shell: bash
         env:
-          VPS_HOST: \${{ secrets.VPS_HOST }}
-          VPS_USER: \${{ secrets.VPS_USER }}
-          VPS_SSH_KEY: \${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: \${{ secrets.VPS_KNOWN_HOSTS }}
-          BINANCE_TESTNET_API_KEY: \${{ secrets.BINANCE_TESTNET_API_KEY }}
-          BINANCE_TESTNET_API_SECRET: \${{ secrets.BINANCE_TESTNET_API_SECRET }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
+          BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
         run: |
           set -euo pipefail
           for name in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS BINANCE_TESTNET_API_KEY BINANCE_TESTNET_API_SECRET; do
@@ -78,18 +78,18 @@ jobs:
       - name: Execute one capped Spot Testnet BUY then SELL on the VPS
         shell: bash
         env:
-          VPS_HOST: \${{ secrets.VPS_HOST }}
-          VPS_USER: \${{ secrets.VPS_USER }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           SSH=(ssh -i "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           SCP=(scp -i "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           REMOTE_DIR=".cache/atlas-spot-testnet-order-cycle-$GITHUB_RUN_ID"
-          "\${SSH[@]}" "$VPS_USER@$VPS_HOST" "mkdir -m 700 -p '$REMOTE_DIR'"
-          "\${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/backend.tar.gz" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/backend.tar.gz"
-          "\${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/order_cycle.py" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/order_cycle.py"
-          "\${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/testnet.env" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/testnet.env"
-          "\${SSH[@]}" "$VPS_USER@$VPS_HOST" "bash -s -- '$REMOTE_DIR'" <<'REMOTE'
+          "${SSH[@]}" "$VPS_USER@$VPS_HOST" "mkdir -m 700 -p '$REMOTE_DIR'"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/backend.tar.gz" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/backend.tar.gz"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/order_cycle.py" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/order_cycle.py"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/testnet.env" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/testnet.env"
+          "${SSH[@]}" "$VPS_USER@$VPS_HOST" "bash -s -- '$REMOTE_DIR'" <<'REMOTE'
           set -euo pipefail
           REMOTE_DIR="$HOME/$1"
           cleanup() { rm -rf -- "$REMOTE_DIR"; }
@@ -111,8 +111,8 @@ jobs:
         if: always()
         shell: bash
         env:
-          VPS_HOST: \${{ secrets.VPS_HOST }}
-          VPS_USER: \${{ secrets.VPS_USER }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           if [ -n "$VPS_HOST" ] && [ -n "$VPS_USER" ] && [ -f "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" ]; then
