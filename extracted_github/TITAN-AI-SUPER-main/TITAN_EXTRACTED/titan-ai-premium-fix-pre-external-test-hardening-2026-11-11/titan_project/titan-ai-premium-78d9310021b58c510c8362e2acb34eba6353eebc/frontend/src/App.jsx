@@ -69,8 +69,17 @@ export default function App() {
   async function loadAuth() {
     try {
       const st = await api.authStatus()
-      let me = null
-      try { me = await api.me() } catch {}
+      // A fresh browser session has no identity to introspect. Avoid an
+      // expected 401 from /auth/me; protected APIs remain server-enforced.
+      let me = { authenticated: false, auth_required: Boolean(st?.auth_required) }
+      if (getToken()) {
+        try {
+          me = await api.me()
+        } catch {
+          // api.me clears an expired/invalid token; keep the login gate closed.
+          me = { authenticated: false, auth_required: Boolean(st?.auth_required) }
+        }
+      }
       setAuth({ loading: false, status: st, me })
       return { st, me }
     } catch (e) {
