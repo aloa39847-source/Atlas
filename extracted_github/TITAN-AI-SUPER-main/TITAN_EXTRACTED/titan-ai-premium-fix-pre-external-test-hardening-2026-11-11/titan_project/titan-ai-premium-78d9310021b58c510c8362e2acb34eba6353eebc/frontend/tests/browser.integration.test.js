@@ -356,7 +356,7 @@ test('auth-required dashboard boot renders login without probing /auth/me when n
     })
 
     await page.goto(base, { waitUntil: 'networkidle' })
-    await page.getByText('تسجيل دخول خاص').waitFor()
+    await page.getByText('تسجيل دخول آمن').waitFor()
     assert.equal(authMeRequests, 0, 'a fresh browser session must not call /api/auth/me without a bearer token')
     await page.locator('input[autocomplete="username"]').waitFor()
     await page.locator('input[autocomplete="current-password"]').waitFor()
