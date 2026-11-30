@@ -21,6 +21,12 @@ fs.mkdirSync(outDir, { recursive: true });
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, ignoreHTTPSErrors: false });
+    const authMeRequests = [];
+    page.on('request', request => {
+      try {
+        if (new URL(request.url()).pathname === '/api/auth/me') authMeRequests.push(request.url());
+      } catch {}
+    });
     page.on('console', msg => { if (msg.type() === 'error') results.consoleErrors.push(msg.text()); });
     page.on('pageerror', error => results.pageErrors.push(error.message));
     page.on('requestfailed', request => results.failedRequests.push({ url: request.url(), error: request.failure()?.errorText || 'request failed' }));
@@ -62,6 +68,11 @@ fs.mkdirSync(outDir, { recursive: true });
     check('Dashboard document renders', bodyVisible && bodyText.trim().length > 0, 'title=' + title + '; bodyCharacters=' + bodyText.trim().length);
     const scriptCount = await page.locator('script[src]').count().catch(() => 0);
     check('Frontend JavaScript bundles are referenced', scriptCount > 0, 'scriptCount=' + scriptCount);
+    check(
+      'Anonymous dashboard boot avoids unnecessary session lookup',
+      authMeRequests.length === 0,
+      'auth_required=' + Boolean(authStatus?.body?.auth_required) + '; requests=' + JSON.stringify(authMeRequests)
+    );
 
     await page.screenshot({ path: path.join(outDir, results.screenshot), fullPage: true }).catch(error => {
       results.screenshotError = error.message;
