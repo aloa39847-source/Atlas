@@ -8,9 +8,7 @@ or withdraws funds. It only trades BTCUSDT with a capped quote notional.
 from __future__ import annotations
 
 import json
-import math
 import os
-import sys
 import uuid
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 
@@ -44,7 +42,9 @@ def filters_for(adapter):
     rows = [x for x in info.get("symbols", []) if x.get("symbol") == SYMBOL]
     require(len(rows) == 1 and rows[0].get("status") == "TRADING", "symbol_not_trading")
     filters = {x.get("filterType"): x for x in rows[0].get("filters", [])}
-    lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE") or {}
+    market_lot = filters.get("MARKET_LOT_SIZE") or {}
+    regular_lot = filters.get("LOT_SIZE") or {}
+    lot = market_lot if Decimal(str(market_lot.get("stepSize", "0") or "0")) > 0 else regular_lot
     step = Decimal(str(lot.get("stepSize", "0")))
     min_qty = Decimal(str(lot.get("minQty", "0")))
     max_qty = Decimal(str(lot.get("maxQty", "0")))
@@ -56,14 +56,25 @@ def filters_for(adapter):
     return step, min_qty, max_qty, min_notional
 
 
-def order_is_filled(result: dict) -> tuple[bool, dict]:
+def settle_market_order(adapter, result: dict) -> tuple[bool, dict]:
     response = result.get("response") if isinstance(result, dict) else None
-    if not isinstance(response, dict) or response.get("status") != "FILLED":
-        return False, response if isinstance(response, dict) else {}
-    try:
+    if not isinstance(response, dict):
+        return False, {}
+    status = str(response.get("status", "")).upper()
+    if status == "FILLED":
         return Decimal(str(response.get("executedQty", "0"))) > 0, response
-    except Exception:
-        return False, response
+    # A market order should fill immediately. If Binance reports a live or
+    # partial order, cancel only this run's exact order ID and reconcile it.
+    order_id = response.get("orderId")
+    if order_id is not None and status in {"NEW", "PARTIALLY_FILLED"}:
+        adapter.cancel_order(SYMBOL, order_id=order_id)
+        settled = adapter.get_order(SYMBOL, order_id=order_id)
+        if isinstance(settled, dict) and settled.get("status") in {"FILLED", "CANCELED", "EXPIRED"}:
+            try:
+                return Decimal(str(settled.get("executedQty", "0"))) > 0, settled
+            except Exception:
+                return False, settled
+    return False, response
 
 
 def main() -> int:
@@ -127,7 +138,7 @@ def main() -> int:
         SYMBOL, "BUY", "MARKET", float(quantity),
         idempotency_key="atlas-testnet-buy-" + cycle_id,
     )
-    buy_filled, buy_response = order_is_filled(buy)
+    buy_filled, buy_response = settle_market_order(adapter, buy)
     if not buy_filled:
         emit(ok=False, stage="buy", error="buy_not_confirmed_filled",
              adapter_error=buy.get("error"), exchange_status=buy_response.get("status"),
@@ -155,7 +166,7 @@ def main() -> int:
         SYMBOL, "SELL", "MARKET", float(sell_qty),
         idempotency_key="atlas-testnet-sell-" + cycle_id,
     )
-    sell_filled, sell_response = order_is_filled(sell)
+    sell_filled, sell_response = settle_market_order(adapter, sell)
     if not sell_filled:
         emit(ok=False, stage="sell", error="sell_not_confirmed_filled",
              buy_order_id=buy_response.get("orderId"),
