@@ -24,8 +24,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure SSH
         env:
-          VPS_SSH_KEY: \${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: \${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           test -n "$VPS_SSH_KEY"
@@ -36,14 +36,15 @@ jobs:
           chmod 600 "$RUNNER_TEMP/atlas-ssh/"*
       - name: Compare exact source trees
         env:
-          VPS_HOST: \${{ secrets.VPS_HOST }}
-          VPS_USER: \${{ secrets.VPS_USER }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
           test -f "$PROJECT_DIR/Dockerfile"
-          test -n "$VPS_HOST"
-          test -n "$VPS_USER"
-          SSH=(ssh -i "$RUNNER_TEMP/atlas-ssh/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          VPS_HOST="$(printf '%s' "$VPS_HOST" | tr -d '\r\n' | xargs)"
+          VPS_USER="$(printf '%s' "$VPS_USER" | tr -d '\r\n' | xargs)"
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || { echo "VPS_USER secret is not a valid SSH username"; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "VPS_HOST secret is not a valid hostname or IPv4 address"; exit 1; }
           REMOTE_DIR="\$HOME/Atlas/$PROJECT_DIR"
           python3 - "$PROJECT_DIR" > "$RUNNER_TEMP/github.json" <<'PY'
           import hashlib,json,pathlib,sys
