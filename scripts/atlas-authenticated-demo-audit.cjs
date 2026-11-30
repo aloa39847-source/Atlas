@@ -58,7 +58,7 @@ fs.mkdirSync(outDir, { recursive: true });
       if (response.status() >= 400 && !pathname.endsWith('/favicon')) {
         report.httpErrors.push({ status: response.status(), url });
       }
-      if (/\/api\/(master\/start|binance\/.*\/(order|orders|trade)|orders\/submit)/i.test(pathname)) {
+      if (/\/api\/(master\/start|binance\/.*\/(?:order|orders|trade)(?:\/|$)|orders\/submit)/i.test(pathname)) {
         report.unsafeExecutionRequests.push({ pathname, method: response.request().method(), status: response.status() });
       }
     });
@@ -86,7 +86,7 @@ fs.mkdirSync(outDir, { recursive: true });
     const meResponsePromise = page.waitForResponse(response => {
       try { return new URL(response.url()).pathname === '/api/auth/me'; } catch { return false; }
     }, { timeout: 20000 });
-    await page.locator('.tt-login button[type="submit"]').click();
+    await page.locator('.tt-login button.tt-primary').click();
     const loginResponse = await loginResponsePromise;
     const loginBody = await loginResponse.json().catch(() => ({}));
     check(
