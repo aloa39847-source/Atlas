@@ -52,6 +52,8 @@ jobs:
           VPS_HOST="$(printf '%s' "$VPS_HOST" | tr -d '\r\n' | xargs)"
           VPS_USER="$(printf '%s' "$VPS_USER" | tr -d '\r\n' | xargs)"
           SSH=(ssh -i "$RUNNER_TEMP/atlas-ssh/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          # shellcheck disable=SC2016 # Intentionally expand HOME on the remote VPS shell.
+          # shellcheck disable=SC2016 # Intentionally expand HOME on the remote VPS shell.
           REMOTE_HOME="$("${SSH[@]}" "$VPS_USER@$VPS_HOST" 'printf %s "$HOME"')"
           REMOTE_DIR="$REMOTE_HOME/Atlas/$PROJECT_DIR"
           STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_SHA"
