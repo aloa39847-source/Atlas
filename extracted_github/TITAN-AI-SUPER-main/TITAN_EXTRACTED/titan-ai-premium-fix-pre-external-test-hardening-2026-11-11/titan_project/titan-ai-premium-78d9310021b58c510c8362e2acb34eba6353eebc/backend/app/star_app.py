@@ -3692,42 +3692,83 @@ async def binance_testnet_save(request):
         if not api_key or not api_secret:
             return J({"ok": False, "error": "api_key_and_secret_required"}, 400)
 
-        # Verify credentials against the selected Testnet account before persisting.
+        # Testnet connection and TRADE scope must both be verified before
+        # credentials are persisted or the supervised worker is started.
         candidate = BinanceTestnetAdapter(BinanceConfig(
             enabled=True, environment='testnet', market=market,
             api_key_ref=api_key, api_secret_ref=api_secret,
         ))
         status = candidate.status()
         if not status.get('connected'):
-            return J({"ok": False, "saved": False, "error": "testnet_connection_failed",
+            return J({"ok": False, "saved": False, "auto_started": False,
+                      "error": "testnet_connection_failed",
                       "test_status": status, "note": "Credentials were not stored."}, 400)
+        permission = candidate.validate_testnet_trade_permission("BTCUSDT")
+        if not permission.get("ok") or permission.get("verified") is not True:
+            return J({"ok": False, "saved": False, "auto_started": False,
+                      "error": "testnet_trade_permission_not_verified",
+                      "test_status": status, "trade_permission": permission,
+                      "note": "Enable Futures/Spot trading permission on this Testnet API key. No order was submitted."}, 409)
 
         db = db_sess()
         try:
             from app.services.demo_worker_supervisor import demo_worker_supervisor
             current = core_service.get_state(db)
             active_states = {"starting", "running", "analyzing", "executing", "waiting_data"}
-            if current.get("bot_run_state") in active_states:
-                # Stop the existing worker before replacing credentials so it
-                # cannot switch account keys mid-cycle.
+            current_target = str(current.get("account_target") or "demo").lower()
+            if current_target == "live" and str(current.get("bot_run_state") or "stopped").lower() in active_states:
+                return J({"ok": False, "saved": False, "auto_started": False,
+                          "error": "live_worker_active_testnet_switch_refused",
+                          "note": "Testnet setup did not change or stop the Live account or worker."}, 409)
+            if str(current.get("bot_run_state") or "stopped").lower() in active_states:
+                # Stop only a non-Live worker before replacing Testnet credentials.
                 stopped = demo_worker_supervisor.stop(timeout=30.0)
                 if not stopped.get("ok"):
                     core_service.set_state(db, emergency_stop=True)
                     return J({"ok": False, "saved": False, "auto_started": False,
                               "worker": stopped, "test_status": status,
                               "error": "previous_worker_did_not_stop",
-                              "note": "New credentials were not stored. Emergency stop was latched because the previous worker did not stop cleanly."}, 503)
+                              "note": "New credentials were not stored because the previous worker did not stop cleanly."}, 503)
                 core_service.stop_bot(db, reason="switch_account_to_testnet")
             save_testnet_credentials(api_key, api_secret, market)
             core_service.set_state(db, account_target="testnet", market_type=market)
+
+            # A pre-existing emergency latch may only be cleared through the
+            # full account/order/public-data reconciliation checks.
+            selected = core_service.get_state(db)
+            if selected.get("emergency_stop"):
+                try:
+                    reset = core_service.reset_emergency_stop(db)
+                except Exception as reset_error:
+                    return J({"ok": False, "saved": True, "auto_started": False,
+                              "error": "testnet_emergency_reset_checks_failed",
+                              "detail": str(reset_error)[:240], "test_status": status,
+                              "trade_permission": permission,
+                              "note": "Credentials are saved, but the worker remains stopped until reconciliation checks pass."}, 409)
+                if not reset.get("ok"):
+                    return J({"ok": False, "saved": True, "auto_started": False,
+                              "error": "testnet_emergency_reset_checks_failed",
+                              "reset": reset, "test_status": status,
+                              "trade_permission": permission}, 409)
+
+            prepared = core_service.start_bot(db, account_target="testnet")
+            started = demo_worker_supervisor.start(
+                market=market, account_target="testnet", interval_seconds=60,
+            )
+            if not started.get("ok"):
+                if demo_worker_supervisor.status().get("running"):
+                    core_service.set_state(db, emergency_stop=True)
+                core_service.stop_bot(db, reason=started.get("error", "testnet_worker_start_failed"))
+                return J({"ok": False, "saved": True, "auto_started": False,
+                          "error": "testnet_worker_start_failed", "worker": started,
+                          "checks": prepared.get("checks", {}), "test_status": status,
+                          "trade_permission": permission}, 503)
+            db.expire_all()
             return J({
-                "ok": True, "saved": True, "auto_started": False,
-                "test_status": status,
-                "note": (
-                    "Testnet credentials are encrypted and the selected market is ready for permission validation. "
-                    "The worker remains stopped until TRADE scope is verified with the non-executing order/test endpoint "
-                    "and you explicitly start Testnet from the dashboard."
-                ),
+                "ok": True, "saved": True, "auto_started": True,
+                "test_status": status, "trade_permission": permission,
+                "worker": started, "state": core_service.get_state(db),
+                "note": f"Supervised Testnet/{market} worker started automatically after Binance TRADE permission and account preflight passed. Live was not changed.",
             })
         finally:
             db.close()
