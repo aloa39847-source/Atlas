@@ -43,11 +43,38 @@ jobs:
       - name: Audit Python dependencies
         run: |
           python -m pip install --upgrade pip-audit
-          set +e
-          pip-audit -r "${PROJECT_DIR}/backend/requirements.txt" --format=columns
-          audit_status=$?
-          pip-audit -r "${PROJECT_DIR}/backend/requirements.txt" --format=json > backend-audit.json
-          exit $audit_status
+          # PyPI occasionally stalls; use a longer socket timeout and bounded retries.
+          # Keep the audit fail-closed: network errors never become a successful audit.
+          for attempt in 1 2 3; do
+            rm -f backend-audit.json backend-audit.stderr
+            set +e
+            pip-audit -r "${PROJECT_DIR}/backend/requirements.txt" --format=json --timeout 60 > backend-audit.json 2> backend-audit.stderr
+            audit_status=$?
+            set -e
+
+            if [ "$audit_status" -eq 0 ]; then
+              python -m json.tool backend-audit.json > /dev/null
+              echo "Python dependency audit completed successfully."
+              exit 0
+            fi
+
+            # pip-audit returns non-zero for discovered vulnerabilities too.
+            # Detect those in the structured report and fail immediately.
+            if python -c 'import json,sys; data=json.load(open("backend-audit.json", encoding="utf-8")); sys.exit(0 if any(item.get("vulns") for item in data.get("dependencies", [])) else 1)' 2>/dev/null; then
+              echo "::error::Python dependency vulnerabilities were reported; review backend-audit.json."
+              cat backend-audit.json
+              exit 1
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Dependency audit did not complete (attempt $attempt/3); retrying after a short delay."
+              sleep $((attempt * 10))
+            else
+              echo "::error::Python dependency audit could not complete after 3 attempts."
+              cat backend-audit.stderr
+              exit "$audit_status"
+            fi
+          done
       - name: Run backend test suite
         run: python -m pytest -q "${PROJECT_DIR}/backend/tests" --junitxml=backend-test-results.xml
       - name: Upload backend test and dependency reports
@@ -58,6 +85,7 @@ jobs:
           path: |
             backend-test-results.xml
             backend-audit.json
+            backend-audit.stderr
           if-no-files-found: ignore
 
   frontend:

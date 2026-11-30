@@ -1,0 +1,133 @@
+name: Atlas Binance Spot Testnet BUY-SELL Lifecycle (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: "Explicitly authorize one capped BTCUSDT Spot Testnet BUY followed by SELL"
+        required: true
+        type: choice
+        options:
+          - NO
+          - YES_I_APPROVE_SPOT_TESTNET_BUY_SELL
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-binance-spot-testnet-order-cycle
+  cancel-in-progress: false
+
+jobs:
+  spot-testnet-order-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT_DIR: extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/titan_project/titan-ai-premium-78d9310021b58c510c8362e2acb34eba6353eebc
+    steps:
+      - name: Checkout selected source revision
+        uses: actions/checkout@v4
+
+      - name: Require explicit one-run approval and validate source
+        shell: bash
+        env:
+          APPROVAL: ${{ inputs.approval }}
+        run: |
+          set -euo pipefail
+          test "$APPROVAL" = "YES_I_APPROVE_SPOT_TESTNET_BUY_SELL" || {
+            echo "::error::Explicit approval is required; no order was submitted."
+            exit 1
+          }
+          BACKEND="$GITHUB_WORKSPACE/$PROJECT_DIR/backend"
+          SCRIPT="$GITHUB_WORKSPACE/extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/.github/scripts/atlas_spot_testnet_order_cycle.py"
+          test -f "$BACKEND/app/integrations/binance_adapter.py"
+          test -f "$BACKEND/requirements.txt"
+          test -f "$SCRIPT"
+          python -m py_compile "$SCRIPT"
+          echo "Explicit one-run approval recorded. Source syntax passed."
+
+      - name: Configure verified VPS SSH and isolated payload
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
+          BINANCE_TESTNET_API_SECRET: ${{ secrets.BINANCE_TESTNET_API_SECRET }}
+        run: |
+          set -euo pipefail
+          for name in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS BINANCE_TESTNET_API_KEY BINANCE_TESTNET_API_SECRET; do
+            test -n "$(printenv "$name" || true)" || { echo "::error::Missing required secret: $name"; exit 1; }
+          done
+          install -m 700 -d "$RUNNER_TEMP/atlas-spot-cycle-ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" "$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts"
+          umask 077
+          printf 'BINANCE_TESTNET_API_KEY=%s\nBINANCE_TESTNET_API_SECRET=%s\nATLAS_BINANCE_TESTNET_ORDER_CYCLE_APPROVED=YES\n' \
+            "$BINANCE_TESTNET_API_KEY" "$BINANCE_TESTNET_API_SECRET" > "$RUNNER_TEMP/atlas-spot-cycle-ssh/testnet.env"
+          chmod 600 "$RUNNER_TEMP/atlas-spot-cycle-ssh/testnet.env"
+          BACKEND="$GITHUB_WORKSPACE/$PROJECT_DIR/backend"
+          SCRIPT="$GITHUB_WORKSPACE/extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/.github/scripts/atlas_spot_testnet_order_cycle.py"
+          tar -C "$BACKEND" -czf "$RUNNER_TEMP/atlas-spot-cycle-ssh/backend.tar.gz" .
+          cp "$SCRIPT" "$RUNNER_TEMP/atlas-spot-cycle-ssh/order_cycle.py"
+          chmod 600 "$RUNNER_TEMP/atlas-spot-cycle-ssh/order_cycle.py"
+          echo "Credentials staged in a mode-600 temporary env file; values are not printed."
+
+      - name: Execute one capped Spot Testnet BUY then SELL on the VPS
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -i "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          SCP=(scp -i "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          REMOTE_DIR=".cache/atlas-spot-testnet-order-cycle-$GITHUB_RUN_ID"
+          "${SSH[@]}" "$VPS_USER@$VPS_HOST" "mkdir -m 700 -p '$REMOTE_DIR'"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/backend.tar.gz" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/backend.tar.gz"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/order_cycle.py" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/order_cycle.py"
+          "${SCP[@]}" "$RUNNER_TEMP/atlas-spot-cycle-ssh/testnet.env" "$VPS_USER@$VPS_HOST:$REMOTE_DIR/testnet.env"
+          "${SSH[@]}" "$VPS_USER@$VPS_HOST" "bash -s -- '$REMOTE_DIR'" <<'REMOTE'
+          set -euo pipefail
+          REMOTE_DIR="$HOME/$1"
+          cleanup() { rm -rf -- "$REMOTE_DIR"; }
+          trap cleanup EXIT
+          chmod 700 "$REMOTE_DIR"
+          chmod 600 "$REMOTE_DIR/testnet.env" "$REMOTE_DIR/order_cycle.py"
+          mkdir "$REMOTE_DIR/backend"
+          tar -xzf "$REMOTE_DIR/backend.tar.gz" -C "$REMOTE_DIR/backend"
+          sudo -n docker run --rm --network host \
+            --env-file "$REMOTE_DIR/testnet.env" \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$REMOTE_DIR/backend:/app:ro" \
+            -v "$REMOTE_DIR/order_cycle.py:/order_cycle.py:ro" \
+            -w /app python:3.12-slim sh -lc \
+            'pip install --disable-pip-version-check -r requirements.txt && PYTHONPATH=/app python /order_cycle.py'
+          REMOTE
+
+      - name: Remove temporary VPS files after any outcome
+        if: always()
+        shell: bash
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          if [ -n "$VPS_HOST" ] && [ -n "$VPS_USER" ] && [ -f "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" ]; then
+            ssh -i "$RUNNER_TEMP/atlas-spot-cycle-ssh/id_ed25519" -o IdentitiesOnly=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/atlas-spot-cycle-ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" \
+              "rm -rf -- '.cache/atlas-spot-testnet-order-cycle-$GITHUB_RUN_ID'" || true
+          fi
+          rm -rf "$RUNNER_TEMP/atlas-spot-cycle-ssh"
+
+      - name: State safety boundary
+        if: always()
+        run: |
+          echo "Manual workflow; second explicit approval input required."
+          echo "Only Spot Testnet secrets are loaded; no Live secret is referenced."
+          echo "Script hard-rejects every endpoint except https://testnet.binance.vision."
+          echo "Target BTCUSDT Spot Testnet; notional capped at 100 USDT (expected 25 USDT)."
+          echo "No withdrawal or transfer endpoint is called."
