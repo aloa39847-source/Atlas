@@ -75,28 +75,54 @@ jobs:
           REMOTE_DIR="/tmp/atlas-auth-demo-audit-${GITHUB_RUN_ID}"
           REMOTE_CONTAINER="atlas-auth-demo-${GITHUB_RUN_ID}"
           REMOTE_PORT="$((20000 + GITHUB_RUN_ID % 20000))"
-          printf 'REMOTE_DIR=%s\nREMOTE_CONTAINER=%s\nREMOTE_PORT=%s\n' \
-            "${REMOTE_DIR}" "${REMOTE_CONTAINER}" "${REMOTE_PORT}" >> "${GITHUB_ENV}"
+          REMOTE_VOLUME="atlas-auth-demo-data-${GITHUB_RUN_ID}"
+          printf 'REMOTE_DIR=%s\nREMOTE_CONTAINER=%s\nREMOTE_PORT=%s\nREMOTE_VOLUME=%s\n' \
+            "${REMOTE_DIR}" "${REMOTE_CONTAINER}" "${REMOTE_PORT}" "${REMOTE_VOLUME}" >> "${GITHUB_ENV}"
 
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
           "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" \
-            "bash -s -- '${DEPLOY_SHA}' '${GITHUB_RUN_ID}' '${REMOTE_DIR}' '${REMOTE_CONTAINER}' '${REMOTE_PORT}'" <<'REMOTE'
+            "bash -s -- '${DEPLOY_SHA}' '${GITHUB_RUN_ID}' '${REMOTE_DIR}' '${REMOTE_CONTAINER}' '${REMOTE_PORT}' '${REMOTE_VOLUME}'" <<'REMOTE'
           set -euo pipefail
           SHA="$1"
           RUN_ID="$2"
           REMOTE_DIR="$3"
           CONTAINER="$4"
           PORT="$5"
+          VOLUME="$6"
           IMAGE="titan-ai:candidate-$SHA"
           d() { sudo -n docker "$@"; }
 
+          install -d -m 700 "$REMOTE_DIR/results"
+          setup_failed() {
+            local rc=$?
+            trap - ERR
+            {
+              printf 'authenticated_demo_setup_exit_code=%s\n' "$rc"
+              if d container inspect "$CONTAINER" >/dev/null 2>&1; then
+                d inspect --format 'container_state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$CONTAINER"
+                d logs --tail 100 "$CONTAINER" || true
+              fi
+            } > "$REMOTE_DIR/results/setup-failure.log" 2>&1
+            cat "$REMOTE_DIR/results/setup-failure.log" >&2
+            exit "$rc"
+          }
+          trap setup_failed ERR
+
           d image inspect "$IMAGE" >/dev/null
-          install -d -m 700 "$REMOTE_DIR"
           if d container inspect "$CONTAINER" >/dev/null 2>&1; then
             echo "Temporary audit container name already exists; refusing to reuse it." >&2
             exit 1
           fi
+          if d volume inspect "$VOLUME" >/dev/null 2>&1; then
+            echo "Temporary audit volume name already exists; refusing to reuse it." >&2
+            exit 1
+          fi
+          d volume create \
+            --label com.atlas.managed-by=github-actions-authenticated-audit \
+            --label "com.atlas.commit=$SHA" \
+            --label "com.atlas.audit-run=$RUN_ID" \
+            "$VOLUME" >/dev/null
 
           EMAIL="atlas-audit-$RUN_ID@example.invalid"
           PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -112,7 +138,7 @@ jobs:
             --label "com.atlas.audit-run=$RUN_ID" \
             --restart no \
             -p "127.0.0.1:$PORT:8000" \
-            --tmpfs /data:rw,nosuid,size=128m \
+            -v "$VOLUME:/data" \
             -e TITAN_APP_ENV=production \
             -e TITAN_AUTH_REQUIRED=true \
             -e "TITAN_ALLOWED_EMAILS=$EMAIL" \
@@ -124,7 +150,9 @@ jobs:
             "$IMAGE" >/dev/null
 
           DATA_MOUNT_TYPE="$(d inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}{{end}}{{end}}' "$CONTAINER")"
-          test "$DATA_MOUNT_TYPE" = "tmpfs"
+          DATA_MOUNT_NAME="$(d inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$CONTAINER")"
+          test "$DATA_MOUNT_TYPE" = "volume"
+          test "$DATA_MOUNT_NAME" = "$VOLUME"
 
           HEALTHY=0
           for attempt in $(seq 1 45); do
@@ -207,16 +235,26 @@ jobs:
           set -euo pipefail
           SSH=(ssh -i "${RUNNER_TEMP}/atlas-ssh/id_ed25519" -o IdentitiesOnly=yes \
             -o UserKnownHostsFile="${RUNNER_TEMP}/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
-          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${REMOTE_CONTAINER}' '${REMOTE_DIR}'" <<'REMOTE'
+          "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" "bash -s -- '${REMOTE_CONTAINER}' '${REMOTE_DIR}' '${REMOTE_VOLUME}'" <<'REMOTE'
           set -euo pipefail
           CONTAINER="$1"
           REMOTE_DIR="$2"
+          VOLUME="$3"
           if sudo -n docker container inspect "$CONTAINER" >/dev/null 2>&1; then
             MANAGED="$(sudo -n docker inspect --format '{{ index .Config.Labels "com.atlas.managed-by" }}' "$CONTAINER")"
             if [ "$MANAGED" = "github-actions-authenticated-audit" ]; then
               sudo -n docker rm -f "$CONTAINER" >/dev/null
             else
               echo "Refusing to remove an unrecognized container." >&2
+              exit 1
+            fi
+          fi
+          if sudo -n docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+            MANAGED_VOLUME="$(sudo -n docker volume inspect --format '{{ index .Labels "com.atlas.managed-by" }}' "$VOLUME")"
+            if [ "$MANAGED_VOLUME" = "github-actions-authenticated-audit" ]; then
+              sudo -n docker volume rm "$VOLUME" >/dev/null
+            else
+              echo "Refusing to remove an unrecognized volume." >&2
               exit 1
             fi
           fi
