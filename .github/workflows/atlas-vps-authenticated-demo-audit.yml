@@ -258,7 +258,18 @@ jobs:
               exit 1
             fi
           fi
-          rm -rf "$REMOTE_DIR"
+          # Playwright runs as root in Docker and leaves root-owned node_modules
+          # in this run-scoped bind mount. Validate the exact scratch path, then
+          # use sudo only for this disposable audit directory.
+          if [[ ! "$REMOTE_DIR" =~ ^/tmp/atlas-auth-demo-audit-[0-9]+$ ]]; then
+            echo "Refusing to remove unexpected audit path: $REMOTE_DIR" >&2
+            exit 1
+          fi
+          if [ -L "$REMOTE_DIR" ]; then
+            echo "Refusing to remove a symlink as the audit directory." >&2
+            exit 1
+          fi
+          sudo -n rm -rf -- "$REMOTE_DIR"
           echo "ISOLATED_AUTHENTICATED_DEMO_CLEANUP=OK"
           REMOTE
 
