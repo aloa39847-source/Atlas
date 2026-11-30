@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, setToken } from './api'
+import { api, setToken, getToken } from './api'
 import { buildMarketStreamUrl, parseMarketStreamMessage } from './marketStream'
 import SmartScanner from './SmartScanner'
 import MarketMicrostructurePanel from './MarketMicrostructurePanel'
@@ -132,8 +132,12 @@ export default function TerminalDashboard() {
       try {
         const authStatus=await api.authStatus()
         if(typeof authStatus?.auth_required!=='boolean') throw new Error('استجابة التحقق من الدخول غير صالحة')
-        let me=null
-        try { me=await api.me() } catch {}
+        // A fresh session has no bearer identity to inspect. Skip /auth/me
+        // until a token exists; protected routes remain enforced by the backend.
+        let me={authenticated:false}
+        if(getToken()) {
+          try { me=await api.me() } catch { me={authenticated:false} }
+        }
         if(!active) return
         setAuth({loading:false,required:authStatus.auth_required,me})
         if(!authStatus.auth_required || me?.authenticated) await refreshSystem()
