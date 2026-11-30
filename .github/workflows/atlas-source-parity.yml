@@ -45,7 +45,7 @@ jobs:
           VPS_USER="$(printf '%s' "$VPS_USER" | tr -d '\r\n' | xargs)"
           [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || { echo "VPS_USER secret is not a valid SSH username"; exit 1; }
           [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "VPS_HOST secret is not a valid hostname or IPv4 address"; exit 1; }
-          REMOTE_DIR="\$HOME/Atlas/$PROJECT_DIR"
+          REMOTE_DIR="~/Atlas/$PROJECT_DIR"
           python3 - "$PROJECT_DIR" > "$RUNNER_TEMP/github.json" <<'PY'
           import hashlib,json,pathlib,sys
           root=pathlib.Path(sys.argv[1])
