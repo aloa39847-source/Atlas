@@ -1,0 +1,90 @@
+name: Atlas GitHub VPS Source Parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/atlas-source-parity.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-source-parity
+  cancel-in-progress: false
+
+jobs:
+  compare-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PROJECT_DIR: extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/titan_project/titan-ai-premium-78d9310021b58c510c8362e2acb34eba6353eebc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: \${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: \${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$VPS_SSH_KEY"
+          test -n "$VPS_KNOWN_HOSTS"
+          install -m 700 -d "$RUNNER_TEMP/atlas-ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/atlas-ssh/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$RUNNER_TEMP/atlas-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/atlas-ssh/"*
+      - name: Compare exact source trees
+        env:
+          VPS_HOST: \${{ secrets.VPS_HOST }}
+          VPS_USER: \${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          test -f "$PROJECT_DIR/Dockerfile"
+          test -n "$VPS_HOST"
+          test -n "$VPS_USER"
+          SSH=(ssh -i "$RUNNER_TEMP/atlas-ssh/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$RUNNER_TEMP/atlas-ssh/known_hosts" -o StrictHostKeyChecking=yes)
+          REMOTE_DIR="\$HOME/Atlas/$PROJECT_DIR"
+          python3 - "$PROJECT_DIR" > "$RUNNER_TEMP/github.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          excluded={".git","__pycache__",".venv","venv","node_modules",".pytest_cache",".mypy_cache",".ruff_cache","dist","build",".next"}
+          def skip(p):
+              return bool(set(p.parts)&excluded) or p.name.endswith((".pyc",".pyo",".db",".sqlite",".sqlite3",".log")) or p.name.startswith(".env")
+          out={}
+          for p in sorted(root.rglob("*")):
+              if p.is_file() and not skip(p.relative_to(root)):
+                  h=hashlib.sha256(p.read_bytes()).hexdigest()
+                  out[p.relative_to(root).as_posix()]=h
+          print(json.dumps(out,sort_keys=True))
+          PY
+          "\${SSH[@]}" "$VPS_USER@$VPS_HOST" "python3 - '$REMOTE_DIR'" > "$RUNNER_TEMP/vps.json" <<'PY'
+          import hashlib,json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]).expanduser()
+          if not root.is_dir() or not (root/"Dockerfile").is_file():
+              raise SystemExit("VPS project path not found: "+str(root))
+          excluded={".git","__pycache__",".venv","venv","node_modules",".pytest_cache",".mypy_cache",".ruff_cache","dist","build",".next"}
+          def skip(p):
+              return bool(set(p.parts)&excluded) or p.name.endswith((".pyc",".pyo",".db",".sqlite",".sqlite3",".log")) or p.name.startswith(".env")
+          out={}
+          for p in sorted(root.rglob("*")):
+              if p.is_file() and not skip(p.relative_to(root)):
+                  h=hashlib.sha256(p.read_bytes()).hexdigest()
+                  out[p.relative_to(root).as_posix()]=h
+          print(json.dumps(out,sort_keys=True))
+          PY
+          python3 - "$RUNNER_TEMP/github.json" "$RUNNER_TEMP/vps.json" <<'PY'
+          import json,sys
+          gh=json.load(open(sys.argv[1])); vps=json.load(open(sys.argv[2]))
+          a=sorted(gh.keys()-vps.keys()); b=sorted(vps.keys()-gh.keys())
+          c=sorted(k for k in gh.keys()&vps.keys() if gh[k]!=vps[k])
+          print(f"GITHUB_FILES={len(gh)} VPS_FILES={len(vps)}")
+          print(f"GITHUB_ONLY={len(a)} VPS_ONLY={len(b)} CONTENT_DIFFERENT={len(c)}")
+          for label,items in (("GITHUB_ONLY",a),("VPS_ONLY",b),("DIFFERENT",c)):
+              for item in items: print(f"{label}: {item}")
+          if a or b or c: raise SystemExit("SOURCE_PARITY=FAIL")
+          print("SOURCE_PARITY=PASS")
+          PY
+      - name: Remove SSH material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/atlas-ssh" "$RUNNER_TEMP/github.json" "$RUNNER_TEMP/vps.json"
