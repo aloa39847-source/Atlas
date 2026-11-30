@@ -121,9 +121,9 @@ jobs:
           SMOKE="$GITHUB_WORKSPACE/extracted_github/TITAN-AI-SUPER-main/TITAN_EXTRACTED/titan-ai-premium-fix-pre-external-test-hardening-2026-11-11/.github/scripts/titan_testnet_readonly_smoke.py"
           tar -C "$ROOT" -czf "${RUNNER_TEMP}/backend.tar.gz" .
           {
-            printf 'BINANCE_TESTNET_API_KEY=%s\nBINANCE_TESTNET_API_SECRET=%s\nTITAN_TESTNET_SYMBOL=%s\n' "\${BINANCE_TESTNET_API_KEY}" "\${BINANCE_TESTNET_API_SECRET}" "\${TITAN_TESTNET_SYMBOL}"
+            printf 'BINANCE_TESTNET_API_KEY=%s\nBINANCE_TESTNET_API_SECRET=%s\nTITAN_TESTNET_SYMBOL=%s\n' "${BINANCE_TESTNET_API_KEY}" "${BINANCE_TESTNET_API_SECRET}" "${TITAN_TESTNET_SYMBOL}"
             if [ -n "${BINANCE_TESTNET_FUTURES_API_KEY:-}" ] && [ -n "${BINANCE_TESTNET_FUTURES_API_SECRET:-}" ]; then
-              printf 'BINANCE_TESTNET_FUTURES_API_KEY=%s\nBINANCE_TESTNET_FUTURES_API_SECRET=%s\n' "\${BINANCE_TESTNET_FUTURES_API_KEY}" "\${BINANCE_TESTNET_FUTURES_API_SECRET}"
+              printf 'BINANCE_TESTNET_FUTURES_API_KEY=%s\nBINANCE_TESTNET_FUTURES_API_SECRET=%s\n' "${BINANCE_TESTNET_FUTURES_API_KEY}" "${BINANCE_TESTNET_FUTURES_API_SECRET}"
             fi
           } > "${RUNNER_TEMP}/binance-testnet.env"
           chmod 600 "${RUNNER_TEMP}/binance-testnet.env"
